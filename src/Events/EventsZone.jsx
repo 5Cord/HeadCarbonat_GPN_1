@@ -20,6 +20,17 @@ const _poolItem = (card) => _poolByType[card?.type]?.find(c => c.id === card?.da
 const resolveCardImage = (card) => _poolItem(card)?.image ?? card?.data?.image ?? null;
 const resolveOptionImages = (card) => _poolItem(card)?.optionImages ?? card?.data?.optionImages ?? null;
 const selectCountOf = (card) => card?.data?.selectCount || 1;
+// Ключ внутри ЛУ зависит только от позиции карточки. Старые сохранения с ключом «линия-позиция» читаются при восстановлении.
+const cardStateKey = cardIndex => String(cardIndex);
+const readCardState = (revealed, cardIndex) => revealed?.[cardStateKey(cardIndex)]
+  ?? revealed?.[Object.keys(revealed || {}).find(key => key.endsWith(`-${cardIndex}`))];
+const riskTotals = cards => (cards || []).reduce((totals, card) => {
+  if (card.type !== CARD_TYPES.RISK) return totals;
+  const value = Number(card.data?.effect?.value) || 0;
+  if (card.data?.effect?.type === 'points') totals.points += value;
+  if (card.data?.effect?.type === 'money') totals.money += value;
+  return totals;
+}, { points: 0, money: 0 });
 
 const RISK_BACK_IMG = new URL('../assets/cards/card_back/risk.jpg', import.meta.url).href;
 const POSSIBILITY_BACK_IMG = new URL('../assets/cards/card_back/possibility.jpg', import.meta.url).href;
@@ -99,12 +110,12 @@ const SkipConfirmModal = ({ lineName, stats, onConfirm, onCancel }) => {
 
 const EventsZone = ({ onComplete, onBack, onMenu }) => {
   const {
-    gridCells, research, events, player, fieldWork,
+    gridCells, research, events, player, fieldWork, connectionStatus,
     saveEventLine, revealEventCard, updateEventLineScore,
     skipEventLine, completeEvents, updateEventMoneySpent,
     pauseGlobalTimer, resumeGlobalTimer, setGlobalPhase, licenseUnits,
     resetEventCardsForNewYear, applyYearTransitionForAllLUs, advanceToNextYear,
-    setNavigateToRefusal, addUsedEventCardIds, addUsedEventTopics,
+    setNavigateToRefusal, addUsedEventCardIds, addUsedEventTopics, setEventUI,
   } = useGameStore();
   const displayCellRef = ref => getDisplayCellRef(ref, player.sessionConfig?.regionMapRotation);
 
@@ -114,16 +125,20 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
   const sessionUsedTopics = useGameStore(s => s.events.sessionUsedTopics || {});
   const isLastYear = globalYear >= 10;
 
-  const [selectedCard, setSelectedCard] = useState(null);
-  const [selectedAnswers, setSelectedAnswers] = useState([]);
-  const [cancelPickMode, setCancelPickMode] = useState(false);
-  const [cancelSource, setCancelSource] = useState(null);
+  const eventUI = events.ui?.year === globalYear ? events.ui : {};
+  const selectedAnswers = eventUI.selectedAnswers || [];
+  const cancelSource = eventUI.cancelSource || null;
+  const cancelPickMode = !!cancelSource;
   const [skipConfirmData, setSkipConfirmData] = useState(null);
-  const [flippedCards, setFlippedCards] = useState(new Set());
-
-  const flipCard = (key) => setFlippedCards(prev => new Set([...prev, key]));
+  const flippedCards = new Set(eventUI.flippedCards || []);
+  const flipCard = (key) => setEventUI({ flippedCards: [...flippedCards, key] });
+  const setSelectedAnswers = (answers) => setEventUI({ selectedAnswers: answers });
+  const setSelectedCard = (selection) => setEventUI({
+    openCard: selection ? { luId: selection.luId, cardIndex: selection.cardIndex } : null,
+  });
 
   const [showYearEndModal, setShowYearEndModal] = useState(false);
+  const [enteredAt] = useState(() => Date.now());
   const [waiting, setWaiting] = useState(false);
   const [readyCount, setReadyCount] = useState(0);
   const [totalCount, setTotalCount] = useState(0);
@@ -137,7 +152,8 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
     name: cell.name?.replace(cell.cellRef, displayCellRef(cell.cellRef)) || `Участок ${displayCellRef(cell.cellRef)}`,
   }));
 
-  const [activeLUId, setActiveLUId] = useState(() => ownedLUs[0]?.cellRef || null);
+  const activeLUId = eventUI.activeLUId || eventUI.openCard?.luId || ownedLUs[0]?.cellRef || null;
+  const setActiveLUId = (luId) => setEventUI({ activeLUId: luId });
   const activeLU = ownedLUs.find(l => l.cellRef === activeLUId) || ownedLUs[0] || null;
 
   // Инициализируем трекер для каждого ЛУ
@@ -156,10 +172,6 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
   useEffect(() => {
     setGlobalPhase('EVENTS');
   }, []);
-
-  useEffect(() => {
-    setFlippedCards(new Set());
-  }, [globalYear]);
 
   useEffect(() => {
     const socket = getSocket();
@@ -194,16 +206,12 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
   }, []);
 
   useEffect(() => {
+    if (player.sessionId) return;
     if (timeRemaining > 0) return;
     if (showYearEndModal || waiting) return;
     if ([3, 5].includes(globalYear)) { setNavigateToRefusal(true); return; }
     setShowYearEndModal(true);
   }, [timeRemaining]);
-
-  useEffect(() => {
-    if (selectedCard || cancelPickMode) pauseGlobalTimer();
-    else resumeGlobalTimer();
-  }, [selectedCard, cancelPickMode]);
 
   const hasResearchForLU = (luId) => {
     const luResearch = research.progressByLU[luId];
@@ -215,6 +223,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
   const [poolError, setPoolError] = useState(false);
   const loadPool = () => {
     setPoolError(false);
+    setPoolReady(false);
     loadEventPool().then(ok => {
       setPoolReady(ok);
       setPoolError(!ok);
@@ -224,6 +233,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
 
   const [answerPending, setAnswerPending] = useState(false);
   const [answerError, setAnswerError] = useState('');
+  const answerRequestRef = useRef(false);
 
   useEffect(() => {
     if (!poolReady) return;
@@ -246,7 +256,8 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
     ownedLUs.forEach((lu) => {
       const hasResearch = hasResearchForLU(lu.id);
       const existingLine = events.linesByLU[lu.id];
-      if (existingLine && existingLine.year === globalYear) return;
+      const sameYearLine = existingLine?.year === globalYear;
+      if (sameYearLine && !hasResearch) return;
 
       if (hasResearch) {
         const luResearch = research.progressByLU[lu.id];
@@ -255,7 +266,66 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
         const rates = Object.values(yearRates);
         if (rates.length > 0) avgSuccess = rates.reduce((s, r) => s + r, 0) / rates.length;
 
+        const expectedQuestions = avgSuccess >= 60 ? 3 : avgSuccess >= 40 ? 2 : avgSuccess >= 20 ? 1 : 0;
+        const existingQuestions = sameYearLine
+          ? (existingLine.cards || []).filter(card => card.type === CARD_TYPES.OPPORTUNITY) : [];
+        const hasInteracted = Object.values(events.revealedCards?.[lu.id] || {})
+          .some(card => card?.revealed) || (events.skippedLines?.[lu.id] || []).length > 0
+          || events.ui?.openCard?.luId === lu.id;
+        const repairEmptyLine = sameYearLine && existingLine.hasResearch
+          && !existingLine.cards?.length && !hasInteracted;
+        const repairQuestions = sameYearLine && existingLine.hasResearch
+          && existingQuestions.length < expectedQuestions && !hasInteracted;
+        if (sameYearLine && existingLine.hasResearch && !repairQuestions && !repairEmptyLine) return;
+
         const generatedCards = generateEventLine(avgSuccess, excludeIds, player.experienceLevel, sessionUsedTopics);
+        if (!generatedCards.length) return;
+        if (repairQuestions && !repairEmptyLine) {
+          const addedQuestions = generatedCards.filter(card => card.type === CARD_TYPES.OPPORTUNITY
+            && !existingQuestions.some(previous => previous.data?.id === card.data?.id))
+            .slice(0, expectedQuestions - existingQuestions.length);
+          if (!addedQuestions.length) return;
+
+          const finalQuestions = [...existingQuestions, ...addedQuestions];
+          const randomCard = (existingLine.cards || []).find(card => card.type === CARD_TYPES.RANDOM);
+          const riskCount = Math.max(0, 6 - finalQuestions.length - (randomCard ? 1 : 0));
+          const retainedRisks = (existingLine.cards || [])
+            .filter(card => card.type === CARD_TYPES.RISK).slice(0, riskCount);
+          const cards = [...finalQuestions, ...retainedRisks, ...(randomCard ? [randomCard] : [])]
+            .map((card, position) => ({ ...card, position }));
+          const before = riskTotals(existingLine.cards);
+          const after = riskTotals(cards);
+          const pointsChange = after.points - before.points;
+          const moneyChange = after.money - before.money;
+          if (lineStatsRef.current[lu.id]) {
+            lineStatsRef.current[lu.id].moneyDelta += moneyChange;
+            lineStatsRef.current[lu.id]._saved = false;
+          }
+          useGameStore.setState(state => ({
+            events: {
+              ...state.events,
+              linesByLU: {
+                ...state.events.linesByLU,
+                [lu.id]: { ...existingLine, cards, successRate: Math.round(avgSuccess) },
+              },
+              lineScores: {
+                ...state.events.lineScores,
+                [lu.id]: (state.events.lineScores[lu.id] || 0) + pointsChange,
+              },
+              totalMoneySpent: Math.max(0, (state.events.totalMoneySpent || 0)
+                + Math.max(0, -after.money) - Math.max(0, -before.money)),
+            },
+            player: { ...state.player, budget: state.player.budget + moneyChange },
+          }));
+          const topics = {};
+          addedQuestions.forEach(card => {
+            excludeIds.add(card.data.id);
+            newSessionIds.push(card.data.id);
+            if (card.data.topic) topics[card.data.topic] = (topics[card.data.topic] || 0) + 1;
+          });
+          if (Object.keys(topics).length) addUsedEventTopics(topics);
+          return;
+        }
         // Добавляем новые ID в локальный excludeIds (для кросс-ЛУ дедупликации в этом запуске)
         // и в newSessionIds для сохранения в store
         const newTopicCounts = {};
@@ -341,6 +411,21 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
 
   const playableLines = eventLines.filter(line => line.hasResearch);
   const nonResearchLines = eventLines.filter(line => !line.hasResearch);
+  const openLineIndex = playableLines.findIndex(line => line.luId === eventUI.openCard?.luId);
+  const openLine = playableLines[openLineIndex];
+  const openCard = openLine?.cards?.[eventUI.openCard?.cardIndex];
+  const openCardKey = cardStateKey(eventUI.openCard?.cardIndex);
+  const selectedCard = openCard && !readCardState(events.revealedCards[openLine.luId], eventUI.openCard.cardIndex)?.revealed
+    && !(events.skippedLines[openLine.luId] || []).length
+    ? { lineIndex: openLineIndex, cardIndex: eventUI.openCard.cardIndex,
+      card: openCard, cardKey: openCardKey, luId: openLine.luId }
+    : null;
+  const hasSelectedCard = !!selectedCard;
+
+  useEffect(() => {
+    if (hasSelectedCard || cancelPickMode) pauseGlobalTimer();
+    else resumeGlobalTimer();
+  }, [hasSelectedCard, cancelPickMode, pauseGlobalTimer, resumeGlobalTimer]);
   const activeLine = activeLU ? playableLines.find(l => l.luId === activeLU.cellRef) || null : null;
   const activeLineIndex = activeLine ? playableLines.findIndex(l => l.luId === activeLine.luId) : -1;
 
@@ -348,12 +433,12 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
     const line = playableLines[lineIndex];
     if (!line) return true;
     if ((events.skippedLines[line.luId] || []).length > 0) return true;
+    if (!poolReady || !line.cards?.length) return false;
     const rev = events.revealedCards[line.luId] || {};
     return line.cards.every((card, ci) => {
-      const key = `${lineIndex}-${ci}`;
       if (card.type === CARD_TYPES.RISK) return true;
       if (card.type === CARD_TYPES.RANDOM) return true;
-      return rev[key]?.revealed;
+      return readCardState(rev, ci)?.revealed;
     });
   };
 
@@ -376,20 +461,20 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
   };
 
   // ── Сохранение линии на сервер (с детальными ответами) ────────────────────
-  const getCardStates = (luId, lineIndex = playableLines.findIndex(line => line.luId === luId)) => {
+  const getCardStates = (luId) => {
     const currentEvents = useGameStore.getState().events;
     const cards = currentEvents.linesByLU?.[luId]?.cards || [];
     const revealed = currentEvents.revealedCards?.[luId] || {};
-    return cards.map((_, index) => revealed[`${lineIndex}-${index}`] || null);
+    return cards.map((_, index) => readCardState(revealed, index) || null);
   };
 
-  const getCardAnswers = (luId, lineIndex, markUnansweredSkipped = false) => {
+  const getCardAnswers = (luId, markUnansweredSkipped = false) => {
     const currentEvents = useGameStore.getState().events;
     const cards = currentEvents.linesByLU?.[luId]?.cards || [];
     const revealed = currentEvents.revealedCards?.[luId] || {};
     return cards.flatMap((card, cardIndex) => {
       if (card.type !== CARD_TYPES.OPPORTUNITY) return [];
-      const state = revealed[`${lineIndex}-${cardIndex}`];
+      const state = readCardState(revealed, cardIndex);
       if (!state?.revealed && !markUnansweredSkipped) return [];
       return [{
         cardIndex,
@@ -398,6 +483,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
         question: card.data?.question || '',
         options: card.data?.options || [],
         selectedAnswers: state?.selectedAnswers || [],
+        isCorrect: !!state?.correct,
         points: state?.points || 0,
         skipped: !state?.revealed,
         topic: card.data?.topic || '',
@@ -405,12 +491,30 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
     });
   };
 
+  const getLineStats = (luId) => {
+    const currentEvents = useGameStore.getState().events;
+    const cards = currentEvents.linesByLU?.[luId]?.cards || [];
+    const revealed = currentEvents.revealedCards?.[luId] || {};
+    return cards.reduce((stats, card, cardIndex) => {
+      const state = readCardState(revealed, cardIndex);
+      if (card.type === CARD_TYPES.RISK && !state?.cancelled && card.data?.effect?.type === 'money') {
+        stats.moneyDelta += Number(card.data.effect.value) || 0;
+      }
+      if (card.type === CARD_TYPES.RANDOM && state?.played) stats.moneyDelta += Number(state.money) || 0;
+      if (card.type === CARD_TYPES.OPPORTUNITY && state?.revealed && !state?.skipped) {
+        if (state.correct) stats.correct += 1;
+        else stats.wrong += 1;
+      }
+      return stats;
+    }, { correct: 0, wrong: 0, moneyDelta: 0 });
+  };
+
   const saveLineToServer = (luId, options = {}) => {
     const socket = getSocket();
     if (!socket?.connected || !player.sessionId) return;
 
-    const stats = lineStatsRef.current[luId] || { correct: 0, wrong: 0, moneyDelta: 0, cardAnswers: [] };
-    const score = events.lineScores?.[luId] ?? 0;
+    const stats = getLineStats(luId);
+    const score = useGameStore.getState().events.lineScores?.[luId] ?? 0;
     const currentBudget = useGameStore.getState().player.budget;
 
     socket.emit('events:save', {
@@ -422,11 +526,11 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
         correctAnswers: stats.correct,
         wrongAnswers: stats.wrong,
         budgetAfter: currentBudget,
-        line: events.linesByLU[luId] || {},
+        line: useGameStore.getState().events.linesByLU[luId] || {},
         completed: options.completed || false,
         skipped: options.skipped || false,
         // Детальные ответы для AdminPanel
-        cardAnswers: getCardAnswers(luId, playableLines.findIndex(line => line.luId === luId), options.skipped),
+        cardAnswers: getCardAnswers(luId, options.skipped),
         cardStates: getCardStates(luId),
       },
     }, (res) => {
@@ -435,16 +539,16 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
   };
 
   useEffect(() => {
-    playableLines.forEach((line, li) => {
-      if (isLineComplete(li) || isLineSkipped(li)) {
-        const stats = lineStatsRef.current[line.luId];
-        if (stats && !stats._saved) {
-          stats._saved = true;
-          saveLineToServer(line.luId, { completed: true });
-        }
-      }
-    });
-  });
+    if (connectionStatus !== 'connected' || !poolReady) return;
+    const timer = setTimeout(() => {
+      playableLines.forEach((line, li) => {
+        if (!line.cards?.length) return;
+        const skipped = isLineSkipped(li);
+        saveLineToServer(line.luId, { completed: !skipped && isLineComplete(li), skipped });
+      });
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [events.linesByLU, events.revealedCards, events.lineScores, events.skippedLines, connectionStatus, poolReady]);
 
   const handleCardClick = (lineIndex, cardIndex, card) => {
     const line = playableLines[lineIndex];
@@ -453,10 +557,10 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
       if (cancelPickMode && cancelSource) handleCancelRisk(lineIndex, cardIndex, card);
       return;
     }
-    const cardKey = `${lineIndex}-${cardIndex}`;
+    const cardKey = cardStateKey(cardIndex);
     const luId = line.luId;
     const rev = events.revealedCards[luId] || {};
-    if (rev[cardKey]?.revealed) return;
+    if (readCardState(rev, cardIndex)?.revealed) return;
     if ((events.skippedLines[luId] || []).length > 0) return;
     setSelectedCard({ lineIndex, cardIndex, card, cardKey, luId });
     setSelectedAnswers([]);
@@ -488,19 +592,23 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
   });
 
   const handleConfirmAnswer = async () => {
-    if (!selectedCard || selectedCard.card.type !== CARD_TYPES.OPPORTUNITY || answerPending) return;
+    if (!selectedCard || selectedCard.card.type !== CARD_TYPES.OPPORTUNITY || answerPending || answerRequestRef.current) return;
 
     const { cardKey, card, luId, cardIndex } = selectedCard;
     if (selectedAnswers.length !== selectCountOf(card)) return;
 
+    answerRequestRef.current = true;
     setAnswerPending(true);
     setAnswerError('');
     const result = await checkAnswerOnServer(card.data.id, [...selectedAnswers]);
+    answerRequestRef.current = false;
     setAnswerPending(false);
     if (!result) {
       setAnswerError('Не удалось проверить ответ: нет связи с сервером. Попробуйте ещё раз.');
       return;
     }
+    const currentState = useGameStore.getState();
+    if (currentState.game.currentYear !== globalYear || readCardState(currentState.events.revealedCards?.[luId], cardIndex)?.revealed) return;
 
     const { isCorrect, points: pts } = result;
 
@@ -539,9 +647,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
 
     if (effect.type === 'cancel') {
       revealEventCard(luId, cardKey, { revealed: true, played: true, points: 0 });
-      setSelectedCard(null);
-      setCancelSource({ cardKey, luId });
-      setCancelPickMode(true);
+      setEventUI({ openCard: null, cancelSource: { cardKey, luId } });
       return;
     }
 
@@ -567,8 +673,9 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
 
   const handleCancelRisk = (lineIndex, cardIndex, card) => {
     if (!cancelSource) return;
+    if (playableLines[lineIndex]?.luId !== cancelSource.luId) return;
     const luId = cancelSource.luId;
-    const cardKey = `${lineIndex}-${cardIndex}`;
+    const cardKey = cardStateKey(cardIndex);
     const effect = card.data.effect;
 
     if (!lineStatsRef.current[luId]) {
@@ -607,15 +714,14 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
       lineStatsRef.current[luId].moneyDelta -= effect.value;
     }
 
-    setCancelPickMode(false);
-    setCancelSource(null);
+    setEventUI({ cancelSource: null });
   };
 
   const handleSkipLine = (lineIndex) => {
     const line = playableLines[lineIndex];
-    if (!line) return;
+    if (!poolReady || !line?.cards?.length) return;
 
-    const currentStats = lineStatsRef.current[line.luId] || { correct: 0, wrong: 0, moneyDelta: 0, cardAnswers: [], _saved: false };
+    const currentStats = getLineStats(line.luId);
     const currentScore = events.lineScores?.[line.luId] || 0;
 
     setSkipConfirmData({
@@ -633,7 +739,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
   const confirmSkipLine = () => {
     if (!skipConfirmData) return;
 
-    const { lineIndex, line, stats } = skipConfirmData;
+    const { line, stats } = skipConfirmData;
 
     // Помечаем все ещё не открытые карточки-вопросы как пропущенные в детальных ответах
     if (!lineStatsRef.current[line.luId]) {
@@ -644,8 +750,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
       const rev = events.revealedCards[line.luId] || {};
       lineData.cards.forEach((card, ci) => {
         if (card.type !== CARD_TYPES.OPPORTUNITY) return;
-        const key = `${lineIndex}-${ci}`;
-        if (rev[key]?.revealed) return; // уже отвечено — не дублируем
+        if (readCardState(rev, ci)?.revealed) return; // уже отвечено — не дублируем
         lineStatsRef.current[line.luId].cardAnswers.push({
           cardIndex: ci,
           cardType: 'opportunity',
@@ -675,8 +780,8 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
           line: events.linesByLU[line.luId] || {},
           completed: false,
           skipped: true,
-          cardAnswers: getCardAnswers(line.luId, lineIndex, true),
-          cardStates: getCardStates(line.luId, lineIndex),
+          cardAnswers: getCardAnswers(line.luId, true),
+          cardStates: getCardStates(line.luId),
         },
       }, (res) => {
         if (!res?.ok) console.warn('events:save failed before skip:', res?.error);
@@ -686,9 +791,9 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
     skipEventLine(line.luId);
 
     line.cards.forEach((card, ci) => {
-      const key = `${lineIndex}-${ci}`;
+      const key = cardStateKey(ci);
       const rev = events.revealedCards[line.luId] || {};
-      if (rev[key]?.revealed) return;
+      if (readCardState(rev, ci)?.revealed) return;
       if (card.type === CARD_TYPES.OPPORTUNITY || card.type === CARD_TYPES.RANDOM) return; // остаётся рубашкой вверх
       revealEventCard(line.luId, key, {
         revealed: true, skipped: true, points: 0, timestamp: Date.now()
@@ -708,18 +813,16 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
   };
 
   const handleComplete = () => {
+    if (!canCompleteStage()) return;
     playableLines.forEach(line => {
-      const stats = lineStatsRef.current[line.luId];
-      if (stats) {
-        stats._saved = false;
-        saveLineToServer(line.luId, { completed: true });
-      }
+      saveLineToServer(line.luId, { completed: true });
     });
     completeEvents();
     onComplete();
   };
 
   const confirmNextYear = () => {
+    if (player.sessionId && !getSocket()?.connected) return;
     setShowYearEndModal(false);
     const socket = getSocket();
     const isOnline = !!(socket?.connected && player.sessionId);
@@ -740,8 +843,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
 
   const renderCard = (card, cardIndex, lineIndex, line) => {
     const luId = line.luId;
-    const cardKey = `${lineIndex}-${cardIndex}`;
-    const rev = (events.revealedCards[luId] || {})[cardKey];
+    const rev = readCardState(events.revealedCards[luId], cardIndex);
     const skipped = isLineSkipped(lineIndex);
     const cancelled = rev?.cancelled;
 
@@ -778,13 +880,14 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
     }
 
     if (card.type === CARD_TYPES.OPPORTUNITY) {
-      const isFlipped = flippedCards.has(cardKey);
+      const flipKey = `${luId}-${cardIndex}`;
+      const isFlipped = flippedCards.has(flipKey) || flippedCards.has(`${lineIndex}-${cardIndex}`);
       return (
         <div key={cardIndex}
           className={`${styles.eventCard} ${styles.opportunity} ${rev?.revealed ? `${styles.revealed} ${styles.answered}` : ''}`}
           onClick={() => {
             if (rev?.revealed || skipped) return;
-            if (!isFlipped) flipCard(cardKey);
+            if (!isFlipped) flipCard(flipKey);
             handleCardClick(lineIndex, cardIndex, card);
           }}
           style={{ cursor: rev?.revealed || skipped ? 'default' : 'pointer' }}
@@ -897,6 +1000,15 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
           <button className={styles.researchControlBtn} onClick={loadPool}>Повторить</button>
         </div>
       )}
+      {!poolReady && !poolError && playableLines.length > 0 && (
+        <div className={styles.poolError}>Загружаем карточки событий…</div>
+      )}
+      {poolReady && playableLines.some(line => !line.cards?.length && !(events.skippedLines[line.luId] || []).length) && (
+        <div className={styles.poolError}>
+          Карточки событий пока не сформированы.
+          <button className={styles.researchControlBtn} onClick={loadPool}>Повторить загрузку</button>
+        </div>
+      )}
 
       <div className={styles.luSection}>
         <h2 className={styles.panelTitle}>Зона событий</h2>
@@ -908,12 +1020,10 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
             const score = events.lineScores?.[lu.cellRef] ?? 0;
             const line = events.linesByLU[lu.cellRef];
             const hasRes = hasResearchForLU(lu.cellRef);
-            const luLineIndex = playableLines.findIndex(l => l.luId === lu.cellRef);
             const totalQ = line?.cards?.filter(c => c.type === CARD_TYPES.OPPORTUNITY).length ?? 0;
             const revMap = events.revealedCards[lu.cellRef] || {};
             const answeredQ = line?.cards?.reduce((count, card, ci) => {
-              const key = `${luLineIndex}-${ci}`;
-              return card.type === CARD_TYPES.OPPORTUNITY && revMap[key]?.revealed ? count + 1 : count;
+              return card.type === CARD_TYPES.OPPORTUNITY && readCardState(revMap, ci)?.revealed ? count + 1 : count;
             }, 0) ?? 0;
             return (
               <div key={lu.cellRef} onClick={() => setActiveLUId(lu.cellRef)}
@@ -959,7 +1069,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
             Для участка <strong>{displayCellRef(activeLU.cellRef)}</strong> не проводились НИРы в этом году.
           </div>
         ) : (
-          <div className={`${styles.eventLine} ${activeLine.generatedAt && Date.now() - activeLine.generatedAt < 5000 ? styles.newLine : ''}`}>
+          <div className={`${styles.eventLine} ${activeLine.generatedAt && Math.abs(enteredAt - activeLine.generatedAt) < 5000 ? styles.newLine : ''}`}>
             <div className={styles.lineHeader}>
               <div className={styles.lineHeaderLeft}>
                 <h3>{activeLine.luName?.replace(activeLine.luId, displayCellRef(activeLine.luId))}</h3>
@@ -977,7 +1087,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
                   </span>
                 )}
                 {!isLineComplete(activeLineIndex) && !isLineSkipped(activeLineIndex) && (
-                  <button className={styles.skipLineBtn} onClick={() => handleSkipLine(activeLineIndex)}>Пропустить</button>
+                  <button className={styles.skipLineBtn} onClick={() => handleSkipLine(activeLineIndex)} disabled={!poolReady || !activeLine?.cards?.length}>Пропустить</button>
                 )}
               </div>
             </div>

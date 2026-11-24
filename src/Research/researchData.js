@@ -1,6 +1,54 @@
 
 export const isResearchDoneForYear = (progress, year) =>
-  (progress?.skippedYears || []).includes(year) || !!progress?.columnsByYear?.[year];
+  (progress?.skippedYears || []).includes(year) || (progress?.completedYears || []).includes(year);
+
+export const hasResearchPurchasesForSelection = (research, year, selectedLUs) =>
+  selectedLUs.some(ref => (research.progressByLU?.[ref]?.purchasedWorksByYear?.[year] || []).length > 0);
+
+export const restoreConfirmedResearchYears = (research, rows) => {
+  if (!rows?.length) return research;
+  const progressByLU = { ...(research.progressByLU || {}) };
+  for (const row of rows) {
+    if (!row.completed && !row.skipped) continue;
+    const year = Number(row.year);
+    if (!row.lu_id || !Number.isInteger(year) || year < 1 || year > 10) continue;
+    const progress = progressByLU[row.lu_id] || {};
+    progressByLU[row.lu_id] = {
+      ...progress,
+      completedYears: row.completed
+        ? [...new Set([...(progress.completedYears || []), year])]
+        : progress.completedYears || [],
+      skippedYears: row.skipped
+        ? [...new Set([...(progress.skippedYears || []), year])]
+        : progress.skippedYears || [],
+      columnsByYear: row.column_id
+        ? { ...(progress.columnsByYear || {}), [year]: row.column_id }
+        : progress.columnsByYear || {},
+    };
+  }
+  return { ...research, progressByLU };
+};
+
+export const getResearchSelectionDraft = (research, year, teamId, sessionId, ownedCells) => {
+  const draft = research?.selectionDraft;
+  if (draft?.year !== year || draft?.teamId !== teamId || draft?.sessionId !== sessionId) {
+    return { selectedLUs: [], selectedCol: null, activeLURef: null };
+  }
+  const selectedLUs = (draft.selectedLUs || []).filter(ref =>
+    ownedCells[ref] && !isResearchDoneForYear(research.progressByLU?.[ref], year));
+  const purchasedColumns = [...new Set(selectedLUs.flatMap(ref => {
+    const progress = research.progressByLU?.[ref];
+    return (progress?.purchasedWorksByYear?.[year] || []).length && progress.columnsByYear?.[year]
+      ? [progress.columnsByYear[year]] : [];
+  }))];
+  return {
+    selectedLUs,
+    selectedCol: selectedLUs.length
+      ? purchasedColumns.length === 1 ? purchasedColumns[0] : draft.selectedCol ?? null
+      : null,
+    activeLURef: selectedLUs.includes(draft.activeLURef) ? draft.activeLURef : selectedLUs[0] ?? null,
+  };
+};
 
 export const RESEARCH_WORKS = [
   {

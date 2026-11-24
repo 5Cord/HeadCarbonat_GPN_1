@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import './ResultsPanel.css';
 import useGameStore from '../../store/gameStore';
 import GlobalTimer from '../GlobalTimer';
@@ -160,8 +160,24 @@ const MultiYearCell = ({ block, altBlock, fwData, workedYears, scenario, evScore
   );
 };
 
+const YearSummary = ({ rows }) => (
+  <div style={{ margin: '1.25rem 0', textAlign: 'left' }}>
+    <div style={{ fontWeight: 700, color: '#263238', marginBottom: 8 }}>Результаты вашей команды</div>
+    {rows.length ? rows.map(row => (
+      <div key={row.cellRef} style={{ background: '#f7f9f8', borderRadius: 8, padding: '9px 12px', marginBottom: 6 }}>
+        <div style={{ fontWeight: 700, color: '#263238', marginBottom: 3 }}>{row.name}</div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 16px', fontSize: '0.85rem', color: '#455a54' }}>
+          <span>События: {row.score >= 0 ? '+' : ''}{row.score} очков</span>
+          <span>Полевые работы: {row.hasWork ? `${row.quality}% качества` : 'нет работ'}</span>
+          <span>Затраты: {row.cost} млн</span>
+        </div>
+      </div>
+    )) : <div style={{ color: '#666' }}>Участков в этом году нет</div>}
+  </div>
+);
 
-const WaitingModal = ({ year, readyCount, totalCount, isLastYear, teamNames }) => (
+
+const WaitingModal = ({ year, readyCount, totalCount, isLastYear, teams, readyTeamIds, summary }) => (
   <div style={{
     position: 'fixed', inset: 0,
     background: 'rgba(0,0,0,0.82)',
@@ -170,7 +186,7 @@ const WaitingModal = ({ year, readyCount, totalCount, isLastYear, teamNames }) =
   }}>
     <div style={{
       background: '#fff', borderRadius: 16, padding: '2.5rem',
-      maxWidth: 480, width: '90%',
+      maxWidth: 620, width: '90%', maxHeight: '85vh', overflowY: 'auto',
       boxShadow: '0 10px 50px rgba(0,0,0,0.4)',
       textAlign: 'center',
     }}>
@@ -181,6 +197,8 @@ const WaitingModal = ({ year, readyCount, totalCount, isLastYear, teamNames }) =
       <p style={{ color: '#666', marginBottom: '1.5rem' }}>
         Ждём пока все команды завершат год {year}
       </p>
+
+      <YearSummary rows={summary} />
 
       <div style={{ background: '#f0f0f0', borderRadius: 8, height: 12, marginBottom: '1rem', overflow: 'hidden' }}>
         <div style={{
@@ -196,12 +214,13 @@ const WaitingModal = ({ year, readyCount, totalCount, isLastYear, teamNames }) =
         {readyCount} / {totalCount} команд готовы
       </div>
 
-      {teamNames && teamNames.length > 0 && (
+      {(teams.length > 0 || readyTeamIds.length > 0) && (
         <div style={{ textAlign: 'left', background: '#f8f9fa', borderRadius: 8, padding: '0.75rem 1rem' }}>
-          {teamNames.map((name, i) => (
-            <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0', fontSize: '0.9rem', color: '#444' }}>
-              <span style={{ color: '#2fa394', fontWeight: 700 }}>✓</span>
-              {name}
+          <div style={{ fontWeight: 700, marginBottom: 5 }}>Готовность команд</div>
+          {(teams.length ? teams : readyTeamIds.map(id => ({ id, name: `Команда ${id}`, ready: true }))).map(team => (
+            <div key={team.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0', fontSize: '0.9rem', color: '#444' }}>
+              <span style={{ color: team.ready ? '#2fa394' : '#d97706', fontWeight: 700 }}>{team.ready ? '✓' : '…'}</span>
+              {team.name || `Команда ${team.id}`} — {team.ready ? 'готова' : 'ожидаем'}
             </div>
           ))}
         </div>
@@ -217,7 +236,7 @@ const WaitingModal = ({ year, readyCount, totalCount, isLastYear, teamNames }) =
 
 const ConfirmYearModal = ({ globalYear, isLastYear, onConfirm, onCancel }) => (
   <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 3000 }}>
-    <div style={{ background: '#fff', borderRadius: 12, padding: '2.5rem', maxWidth: 480, width: '90%', boxShadow: '0 10px 40px rgba(0,0,0,0.3)' }}>
+    <div style={{ background: '#fff', borderRadius: 12, padding: '2.5rem', maxWidth: 620, width: '90%', maxHeight: '85vh', overflowY: 'auto', boxShadow: '0 10px 40px rgba(0,0,0,0.3)' }}>
       <h3 style={{ textAlign: 'center', color: '#2e7d32', marginBottom: '1rem', fontSize: '1.4rem' }}>
         {isLastYear ? 'Завершить игру?' : `Завершить год ${globalYear}?`}
       </h3>
@@ -241,9 +260,9 @@ const ConfirmYearModal = ({ globalYear, isLastYear, onConfirm, onCancel }) => (
 
 const ResultsPanel = ({ onComplete, onBack, onMenu }) => {
   const {
-    player, research, events, fieldWork, gridCells, licenseUnits, cellScenarios,
+    player, research, events, fieldWork, gridCells, licenseUnits, cellScenarios, results,
     advanceToNextYear, resetEventCardsForNewYear, applyYearTransitionForAllLUs,
-    game, setGlobalPhase, setNavigateToRefusal,
+    game, setGlobalPhase, setNavigateToRefusal, setResultsYearEnd,
   } = useGameStore();
   const displayCellRef = ref => getDisplayCellRef(ref, player.sessionConfig?.regionMapRotation);
 
@@ -254,24 +273,26 @@ const ResultsPanel = ({ onComplete, onBack, onMenu }) => {
 
   useEffect(() => { setGlobalPhase('RESULTS'); }, []);
 
-  const [showConfirm, setShowConfirm] = useState(false);
-  const [showPipelineModal, setShowPipelineModal] = useState(false);
-
-  const [waiting, setWaiting] = useState(false);
-  const [readyCount, setReadyCount] = useState(0);
-  const [totalCount, setTotalCount] = useState(0);
-  const [readyTeamIds, setReadyTeamIds] = useState([]);
-  const [readyTeamNames, setReadyTeamNames] = useState([]);
+  const yearEnd = results.yearEnd?.year === globalYear ? results.yearEnd : null;
+  const showConfirm = yearEnd?.step === 'confirm';
+  const showPipelineModal = yearEnd?.step === 'pipeline';
+  const waiting = yearEnd?.step === 'waiting';
+  const readyCount = yearEnd?.readyCount || 0;
+  const totalCount = yearEnd?.totalCount || 0;
+  const readyTeamIds = yearEnd?.readyTeamIds || [];
+  const waitingTeams = yearEnd?.teams || [];
+  const setShowConfirm = (value) => setResultsYearEnd({ step: value ? 'confirm' : null });
+  const setShowPipelineModal = (value) => setResultsYearEnd({ step: value ? 'pipeline' : null });
+  const setWaiting = (value) => setResultsYearEnd(value
+    ? { step: 'waiting', readyCount: 0, totalCount: 0, readyTeamIds: [], teams: [] }
+    : { step: null });
+  const setReadyCount = (value) => setResultsYearEnd({ readyCount: value });
+  const setTotalCount = (value) => setResultsYearEnd({ totalCount: value });
+  const [finishError, setFinishError] = useState('');
 
   useEffect(() => {
     const socket = getSocket();
     if (!socket) return;
-
-    const onReadyStatus = ({ year, readyCount: rc, totalCount: tc, readyTeams }) => {
-      setReadyCount(rc);
-      setTotalCount(tc);
-      setReadyTeamIds(readyTeams || []);
-    };
 
     const onYearAdvanced = ({ year }) => {
       setWaiting(false);
@@ -284,33 +305,30 @@ const ResultsPanel = ({ onComplete, onBack, onMenu }) => {
       setWaiting(false);
       onComplete();
     };
-
-    socket.on('year:ready_status', onReadyStatus);
     socket.on('year:advanced', onYearAdvanced);
     socket.on('game:over', onGameOver);
 
     return () => {
-      socket.off('year:ready_status', onReadyStatus);
       socket.off('year:advanced', onYearAdvanced);
       socket.off('game:over', onGameOver);
     };
   }, []);
 
-  useEffect(() => {
-    setReadyTeamNames(readyTeamIds);
-  }, [readyTeamIds]);
-
-  useEffect(() => {
-    if (timeRemaining > 0) return;
-    if (showConfirm || showPipelineModal || waiting) return;
-    if ([3, 5].includes(globalYear)) { setNavigateToRefusal(true); return; }
-    handleFinishYear();
-  }, [timeRemaining]);
-
   const ownedLUs = Object.values(gridCells.owned).map(c => ({
     cellRef: c.cellRef,
     name: c.name?.replace(c.cellRef, displayCellRef(c.cellRef)) || `Участок ${displayCellRef(c.cellRef)}`,
   }));
+  const yearSummary = ownedLUs.map(lu => {
+    const work = fieldWork.selectionsByLU[lu.cellRef];
+    return {
+      cellRef: lu.cellRef,
+      name: lu.name,
+      score: events.lineScores?.[lu.cellRef] ?? 0,
+      hasWork: Object.keys(getSelectionsForYear(work, globalYear) || {}).length > 0,
+      quality: getQualityForYear(work, globalYear),
+      cost: getCostForYear(work, globalYear),
+    };
+  });
 
   const [activeLUId, setActiveLUId] = useState(() => ownedLUs[0]?.cellRef || null);
   const activeLU = ownedLUs.find(l => l.cellRef === activeLUId) || ownedLUs[0] || null;
@@ -322,13 +340,6 @@ const ResultsPanel = ({ onComplete, onBack, onMenu }) => {
 
   const blockByMobId = {};
   FIELD_WORK_BLOCKS.forEach(b => { blockByMobId[b.mobWorkId] = b; });
-
-  const activeEv = activeLU ? (events.lineScores?.[activeLU.cellRef] ?? 0) : 0;
-  const activeCostAll = getTotalCostAllYears(activeFwData);
-  const activeMob = activeLU ? (research.progressByLU[activeLU.cellRef]?.mobilizedColumns?.length || 0) : 0;
-  const activeQAvg = workedYears.length
-    ? Math.round(workedYears.reduce((s, y) => s + getQualityForYear(activeFwData, y), 0) / workedYears.length)
-    : 0;
 
   const getLUStatus = (cellRef) => {
     const sc = events.lineScores?.[cellRef] ?? 0;
@@ -345,10 +356,22 @@ const ResultsPanel = ({ onComplete, onBack, onMenu }) => {
   // После отказа пятого года раскрываем геологию оставшегося участка.
   const scenarioReveal = globalYear > 5 ? ownedLUs : [];
 
-  const handleFinishYear = () => setShowConfirm(true);
+  const handleFinishYear = () => {
+    setFinishError('');
+    setShowConfirm(true);
+  };
+
+  useEffect(() => {
+    if (timeRemaining > 0 || showConfirm || showPipelineModal || waiting) return;
+    const frame = window.requestAnimationFrame(() => {
+      handleFinishYear();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [timeRemaining, showConfirm, showPipelineModal, waiting, globalYear]);
 
   const confirmFinishYear = () => {
     setShowConfirm(false);
+    setFinishError('');
 
     if (globalYear === 8 && !showPipelineModal) {
       setShowPipelineModal(true);
@@ -356,19 +379,31 @@ const ResultsPanel = ({ onComplete, onBack, onMenu }) => {
     }
     setShowPipelineModal(false);
 
-    if ([3, 5].includes(globalYear)) {
+    const refusalKeepCount = globalYear === 3 ? 2 : globalYear === 5 ? 1 : null;
+    if (refusalKeepCount !== null && ownedLUs.length > refusalKeepCount) {
       setNavigateToRefusal(true);
       return;
     }
 
     const socket = getSocket();
+    if (player.sessionId && !socket?.connected) {
+      setFinishError('Нет связи с сервером. Повторите завершение года после подключения.');
+      return;
+    }
     const isOnline = !!(socket?.connected && player.sessionId);
 
     if (isLastYear) {
       if (isOnline) {
         setWaiting(true);
         setReadyCount(0);
-        socket.emit('year:ready', { year: globalYear }, (res) => {
+        socket.timeout(10000).emit('year:ready', { year: globalYear }, (error, res) => {
+          if (error || !res?.ok) {
+            setWaiting(false);
+            setFinishError(error ? 'Не удалось подтвердить завершение года. Повторите попытку.'
+              : res?.error === 'REFUSAL_REQUIRED' ? 'Сначала завершите отказ от участков.'
+                  : 'Сервер не подтвердил завершение года. Повторите попытку.');
+            return;
+          }
           if (res) {
             setReadyCount(res.readyCount);
             setTotalCount(res.totalCount);
@@ -383,10 +418,14 @@ const ResultsPanel = ({ onComplete, onBack, onMenu }) => {
     if (isOnline) {
       setWaiting(true);
       setReadyCount(0);
-      resetEventCardsForNewYear(globalYear + 1);
-      applyYearTransitionForAllLUs(globalYear);
-
-      socket.emit('year:ready', { year: globalYear }, (res) => {
+      socket.timeout(10000).emit('year:ready', { year: globalYear }, (error, res) => {
+        if (error || !res?.ok) {
+          setWaiting(false);
+          setFinishError(error ? 'Не удалось подтвердить завершение года. Повторите попытку.'
+            : res?.error === 'REFUSAL_REQUIRED' ? 'Сначала завершите отказ от участков.'
+                : 'Сервер не подтвердил завершение года. Повторите попытку.');
+          return;
+        }
         if (res) {
           setReadyCount(res.readyCount);
           setTotalCount(res.totalCount);
@@ -418,6 +457,7 @@ const ResultsPanel = ({ onComplete, onBack, onMenu }) => {
           {isLastYear ? '🏁 Завершить игру' : `✓ Завершить год ${globalYear}`}
         </button>
       </div>
+      {finishError && <p role="alert" style={{ margin: '8px 0', color: '#c62828', fontWeight: 600 }}>{finishError}</p>}
 
       <GlobalTimer />
 
@@ -582,14 +622,6 @@ const ResultsPanel = ({ onComplete, onBack, onMenu }) => {
                   );
                 })()}
 
-                {workedYears.length > 1 && workedYears.map(y => {
-                  const ySels = getSelectionsForYear(activeFwData, y);
-                  const yCost = getCostForYear(activeFwData, y);
-                  const yQ = getQualityForYear(activeFwData, y);
-                  const hasWork = ySels && Object.keys(ySels).length > 0;
-                  if (!hasWork) return null;
-
-                })}
               </tbody>
             </table>
           </div>
@@ -614,7 +646,9 @@ const ResultsPanel = ({ onComplete, onBack, onMenu }) => {
           readyCount={readyCount}
           totalCount={totalCount}
           isLastYear={isLastYear}
-          teamNames={readyTeamNames}
+          teams={waitingTeams}
+          readyTeamIds={readyTeamIds}
+          summary={yearSummary}
         />
       )}
       <ResultsPanelTour globalYear={globalYear} onDone={() => {}} />

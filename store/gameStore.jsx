@@ -46,6 +46,7 @@ const defaultLUProgress = {
   mobilizedColumnsByYear: {},
   columnsByYear: {},
   skippedYears: [],
+  completedYears: [],
   completedColumns: [],
 };
 
@@ -141,6 +142,7 @@ const useGameStore = create(
           availableWorks: [],
           progressByLU: {},
           yearTransitionApplied: false,
+          selectionDraft: null,
         },
 
         events: {
@@ -156,6 +158,7 @@ const useGameStore = create(
           moneySpentByYear: {},
           sessionUsedCardIds: [],
           sessionUsedTopics: {},
+          ui: { year: 1, activeLUId: null, openCard: null, selectedAnswers: [], flippedCards: [], cancelSource: null },
         },
 
         statistics: {
@@ -167,6 +170,7 @@ const useGameStore = create(
           selectionsByLU: {},
           totalSpent: 0,
           totalSpentByYear: {},
+          ui: { year: 1, activeLUId: null, pendingSelection: null },
         },
 
         // Данные других команд для отображения картинок сценариев на карте
@@ -182,6 +186,7 @@ const useGameStore = create(
         results: {
           cardsByLU: {},
           finalScore: 0,
+          yearEnd: null,
         },
 
         navigateToResearch: false,
@@ -297,6 +302,7 @@ const useGameStore = create(
 
         setGlobalPhase: (phase) => {
           set((state) => {
+            if (state.player.sessionId) return state;
             if (state.globalTimer.phase === phase) return state;
             return {
               globalTimer: {
@@ -477,6 +483,7 @@ const useGameStore = create(
                 yearlyStats,
                 sessionUsedCardIds: currentEvents.sessionUsedCardIds || [],
                 sessionUsedTopics: currentEvents.sessionUsedTopics || {},
+                ui: { year: nextYear, activeLUId: null, openCard: null, selectedAnswers: [], flippedCards: [], cancelSource: null },
               },
             };
           });
@@ -618,23 +625,6 @@ const useGameStore = create(
             licenseUnits: { ...get().licenseUnits, current: newCurrent },
           });
           return 'ok';
-        },
-
-        unpurchaseGridCell: (cellRef) => {
-          const { gridCells } = get();
-          if (!gridCells.owned[cellRef]) return false;
-          const newOwned = { ...gridCells.owned };
-          const newAllTeams = { ...gridCells.allTeams };
-          delete newOwned[cellRef];
-          delete newAllTeams[cellRef];
-          const remaining = Object.values(newOwned);
-          const currentLU = get().licenseUnits.current;
-          const newCurrent = currentLU?.cellRef === cellRef ? (remaining[0] || null) : currentLU;
-          set({
-            gridCells: { owned: newOwned, allTeams: newAllTeams },
-            licenseUnits: { ...get().licenseUnits, current: newCurrent },
-          });
-          return true;
         },
 
         registerForAuction: (cellRef) => {
@@ -827,6 +817,13 @@ const useGameStore = create(
 
         updateEventLine: (luId, d) => set({ events: { ...get().events, linesByLU: { ...get().events.linesByLU, [luId]: d } } }),
 
+        setEventUI: (patch) => set((state) => ({
+          events: {
+            ...state.events,
+            ui: { ...(state.events.ui?.year === state.game.currentYear ? state.events.ui : {}), year: state.game.currentYear, ...patch },
+          },
+        })),
+
         saveEventLine: (luId, lineData) => {
           set((state) => ({
             events: { ...state.events, linesByLU: { ...state.events.linesByLU, [luId]: lineData } },
@@ -905,6 +902,13 @@ const useGameStore = create(
           return true;
         },
 
+        setFieldWorkUI: (patch) => set((state) => ({
+          fieldWork: {
+            ...state.fieldWork,
+            ui: { ...(state.fieldWork.ui?.year === state.game.currentYear ? state.fieldWork.ui : {}), year: state.game.currentYear, ...patch },
+          },
+        })),
+
         selectFieldWorkWithBudget: (luId, options, totalCost, qualityScore) => {
           const budget = get().player.budget;
           if (budget < totalCost) return false;
@@ -929,6 +933,16 @@ const useGameStore = create(
         },
 
         saveResult: (luId, card) => set({ results: { ...get().results, cardsByLU: { ...get().results.cardsByLU, [luId]: card } } }),
+        setResultsYearEnd: (patch) => set((state) => ({
+          results: {
+            ...state.results,
+            yearEnd: {
+              ...(state.results.yearEnd?.year === state.game.currentYear ? state.results.yearEnd : {}),
+              year: state.game.currentYear,
+              ...patch,
+            },
+          },
+        })),
 
         // ── Сценарии свободных ячеек карты региона ────────────────────────────
         // freeCellRefs: string[] — список cellRef ячеек, которые сейчас свободны
@@ -1039,14 +1053,14 @@ const useGameStore = create(
             gridCells: { owned: {}, allTeams: {} },
             auctions: { active: {}, completed: {} },
             regionMap: { cells: [], resourceDensityRevealed: false },
-            research: { availableWorks: [], progressByLU: {}, yearTransitionApplied: false },
-            events: { linesByLU: {}, revealedCards: {}, lineScores: {}, skippedLines: {}, historyByYear: {}, isCompleted: false, yearScores: {}, yearlyStats: {}, totalMoneySpent: 0, moneySpentByYear: {}, sessionUsedCardIds: [], sessionUsedTopics: {} },
+            research: { availableWorks: [], progressByLU: {}, yearTransitionApplied: false, selectionDraft: null },
+            events: { linesByLU: {}, revealedCards: {}, lineScores: {}, skippedLines: {}, historyByYear: {}, isCompleted: false, yearScores: {}, yearlyStats: {}, totalMoneySpent: 0, moneySpentByYear: {}, sessionUsedCardIds: [], sessionUsedTopics: {}, ui: { year: 1, activeLUId: null, openCard: null, selectedAnswers: [], flippedCards: [], cancelSource: null } },
             statistics: { yearlyData: {} },
-            fieldWork: { availableOptions: [], selectionsByLU: {}, totalSpent: 0, totalSpentByYear: {} },
+            fieldWork: { availableOptions: [], selectionsByLU: {}, totalSpent: 0, totalSpentByYear: {}, ui: { year: 1, activeLUId: null, pendingSelection: null } },
             otherTeamsScene: {},
             cellScenarios: {},
             cellScenariosProcessedYear: 0,
-            results: { cardsByLU: {}, finalScore: 0 },
+            results: { cardsByLU: {}, finalScore: 0, yearEnd: null },
             triggerRefusal: false,
             showRegionMapBanner: false,
             globalTimer: {
@@ -1065,14 +1079,12 @@ const useGameStore = create(
         },
 
         // Выход из сессии без сброса данных.
-        // Очищает только player, game.currentScreen и таймер.
-        // Данные игры (research/fieldWork/events/gridCells) остаются —
+        // Очищает только player. Текущий экран и данные игры остаются —
         // они восстановятся с сервера через state:sync при переподключении.
         leaveSession: () => {
-          set((state) => ({
+          set(() => ({
             connectionStatus: 'offline',
             player: { ...defaultPlayer },
-            game: { ...state.game, currentScreen: null },
           }));
         },
 

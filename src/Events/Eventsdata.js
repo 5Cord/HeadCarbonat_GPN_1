@@ -26,6 +26,9 @@ export function loadEventPool() {
   if (!_loaded) {
     _loaded = Promise.all([getPublicQuestions(), getEventCards()])
       .then(([questions, cards]) => {
+        if (!Array.isArray(questions) || questions.length === 0) {
+          throw new Error('The game question pool is empty');
+        }
         replaceAll(OPPORTUNITY_QUESTIONS, Array.isArray(questions) ? questions : []);
         replaceAll(RISK_CARDS, cards?.risk || []);
         replaceAll(RANDOM_CARDS, cards?.random || []);
@@ -100,10 +103,16 @@ export const generateEventLine = (successRate, excludeIds = new Set(), playerTyp
     if (difficultyPool.length === 0) difficultyPool = d1.length > 0 ? d1 : OPPORTUNITY_QUESTIONS;
   }
 
-  // Строго только уникальные — без fallback на весь пул (карточки не повторяются за всю сессию)
+  // Сначала используем вопросы, ещё не выданные команде. Если они закончились,
+  // берём ранее встречавшиеся вопросы, чтобы процент НИР не оставлял игрока без заданий.
   const filteredQ = difficultyPool.filter(q => !excludeIds.has(q.id));
-  const actualOpportunityCount = Math.min(opportunityCount, filteredQ.length);
-  const pickedQ = pickTopicBalanced(filteredQ, actualOpportunityCount, usedTopics);
+  const pickedFresh = pickTopicBalanced(filteredQ, Math.min(opportunityCount, filteredQ.length), usedTopics);
+  const remainingCount = opportunityCount - pickedFresh.length;
+  const pickedRepeated = remainingCount > 0
+    ? pickTopicBalanced(difficultyPool.filter(q => !pickedFresh.some(p => p.id === q.id)), remainingCount, usedTopics)
+    : [];
+  const pickedQ = [...pickedFresh, ...pickedRepeated];
+  const actualOpportunityCount = pickedQ.length;
   for (let i = 0; i < pickedQ.length; i++) {
     cards.push({ type: CARD_TYPES.OPPORTUNITY, position: i, data: pickedQ[i] });
   }

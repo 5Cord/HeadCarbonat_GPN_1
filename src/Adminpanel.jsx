@@ -901,6 +901,28 @@ const TimerControl = ({ sessionId, sessions, adminSocket, onRefresh, openConfirm
         });
     };
 
+    const handleAdvanceYear = () => {
+        const advance = (forceRefusal = false) => adminSocket?.current?.emit(
+            'admin:advanceYear', { sessionId, forceRefusal },
+            response => {
+                if (response?.ok === false) {
+                    alert(response.error === 'REFUSAL_PENDING'
+                        ? 'Команды ещё выбирают участки для отказа. Дождитесь их решения или подтвердите принудительный переход.'
+                        : 'Не удалось перейти к следующему году.');
+                }
+            },
+        );
+        if ([3, 5].includes(timer?.currentYear)) {
+            openConfirm(
+                `Перейти к ${timer.currentYear + 1}-му году?`,
+                () => advance(true),
+                'Окна отказа закроются у всех команд. Тем, кто ещё не выбрал участки, игра назначит случайный отказ.',
+            );
+        } else {
+            advance();
+        }
+    };
+
     if (!sessionId) return <div className="tc-empty">Выберите сессию из списка выше</div>;
 
     return (
@@ -971,7 +993,7 @@ const TimerControl = ({ sessionId, sessions, adminSocket, onRefresh, openConfirm
                 <div className="tc-ctrl-row">
                     <span className="tc-ctrl-label">Год</span>
                     <div className="tc-ctrl-btns">
-                        <button className="tb tb-gray" onClick={() => emit('admin:advanceYear')} disabled={!connected}>→ Следующий год</button>
+                        <button className="tb tb-gray" onClick={handleAdvanceYear} disabled={!connected}>→ Следующий год</button>
                         <button
                             className="tb tb-gray tb-danger"
                             title="Вернуть сессию к началу: год 1, фаза «Лобби», таймер остановлен"

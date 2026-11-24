@@ -226,7 +226,7 @@ const RegionMap = ({ onComplete, onNext, onBack, onMenu }) => {
     player, licenseUnits, gridCells, auctions,
     purchaseLU, purchaseGridCell, placeBid, finalizeAuction,
     registerForAuction, getMyAuctionParticipation, simulateOtherTeamOwns,
-    unpurchaseGridCell, unregisterFromAuction,
+    unregisterFromAuction,
     fieldWork, events,
   } = useGameStore();
 
@@ -366,9 +366,7 @@ const RegionMap = ({ onComplete, onNext, onBack, onMenu }) => {
   // поэтому повторный вход на карту не перегенерирует сценарии.
   useEffect(() => {
     // В онлайн-режиме сценарии приходят с сервера — клиентская генерация не нужна
-    const socket = getSocket();
-    const isOnline = !!(socket?.connected && player.sessionId);
-    if (isOnline) return;
+    if (player.sessionId) return;
 
     // Сценарии появляются только после завершения первого года
     if (globalYear < 2) return;
@@ -434,12 +432,12 @@ const RegionMap = ({ onComplete, onNext, onBack, onMenu }) => {
     const onCellsUpdated = (cellsMap) => {
       useGameStore.setState(st => {
         const myTeamId = st.player.teamId || st.player.name;
-        const newAllTeams = { ...st.gridCells.allTeams };
+        const newAllTeams = {};
         for (const [cellRef, data] of Object.entries(cellsMap)) {
           if (data && data.ownedByTeamId) newAllTeams[cellRef] = data;
           else delete newAllTeams[cellRef];
         }
-        const baseOwned = { ...st.gridCells.owned };
+        const baseOwned = {};
         for (const [cellRef, data] of Object.entries(cellsMap)) {
           if (data && data.ownedByTeamId === myTeamId) {
             baseOwned[cellRef] = {
@@ -449,8 +447,6 @@ const RegionMap = ({ onComplete, onNext, onBack, onMenu }) => {
               ownedByTeamId: data.ownedByTeamId,
               ownedByTeamName: data.ownedByTeamName,
             };
-          } else if (data && data.ownedByTeamId && data.ownedByTeamId !== myTeamId) {
-            delete baseOwned[cellRef];
           }
         }
         return { gridCells: { ...st.gridCells, owned: baseOwned, allTeams: newAllTeams } };
@@ -662,7 +658,11 @@ const RegionMap = ({ onComplete, onNext, onBack, onMenu }) => {
     setLuConfirmModal(null);
 
     const socket = getSocket();
-    if (socket?.connected && player.sessionId) {
+    if (player.sessionId) {
+      if (!socket?.connected) {
+        showAlert('Нет связи', 'Подождите подключения к серверу и повторите покупку.');
+        return;
+      }
       socket.emit('lu:purchase', { luId: lu.id, luName: lu.name, cost: lu.cost }, (res) => {
         if (res?.ok) {
           // Только добавляем карточку локально. Бюджет НЕ трогаем —
@@ -698,10 +698,9 @@ const RegionMap = ({ onComplete, onNext, onBack, onMenu }) => {
 
   const handleGridCellClick = (cellRef) => {
     const displayRef = displayCellRef(cellRef);
-    if (!isOurPhase) { showAlert('Время истекло', 'Время на выбор участков истекло.'); return; }
+    if (!isOurPhase) { showAlert('Выбор завершён', 'Этап выбора участков завершён.'); return; }
     if (isBlocked(cellRef)) { showAlert('Участок недоступен', `Причина: ${getBlockedLabel(getBlockedType(cellRef))}`); return; }
     if (cellScenarios[cellRef]) { showAlert('Участок недоступен', `Участок ${displayRef} занят случайным сценарием и не может быть куплен или оспорен.`); return; }
-    if (selectedLU.length === 0) { setNoCardModal(true); return; }
     if (isOwnedByMe(cellRef)) {
       if (isMyContestedCell(cellRef)) {
         const auction = myContestedCells[cellRef];
@@ -714,6 +713,7 @@ const RegionMap = ({ onComplete, onNext, onBack, onMenu }) => {
       }
       return;
     }
+    if (selectedLU.length === 0) { setNoCardModal(true); return; }
 
     if (isOwnedByOther(cellRef)) {
       const ownerTeam = gridCells.allTeams[cellRef]?.ownedByTeamName || 'Другая команда';
@@ -742,7 +742,11 @@ const RegionMap = ({ onComplete, onNext, onBack, onMenu }) => {
 
     if (mode === 'buy') {
       const socket = getSocket();
-      if (socket?.connected && player.sessionId) {
+      if (player.sessionId) {
+        if (!socket?.connected) {
+          showAlert('Нет связи', 'Подождите подключения к серверу и повторите действие.');
+          return;
+        }
         socket.emit('cell:purchase', { cellRef, cellName: `Участок ${cellRef}` }, (res) => {
           if (!res?.ok) {
             if (res?.error === 'LIMIT') showAlert('Лимит', `Достигнут лимит ${MAX_LUS_PER_TEAM} участков.`);
@@ -758,7 +762,11 @@ const RegionMap = ({ onComplete, onNext, onBack, onMenu }) => {
       }
     } else if (mode === 'auction') {
       const socket = getSocket();
-      if (socket?.connected && player.sessionId) {
+      if (player.sessionId) {
+        if (!socket?.connected) {
+          showAlert('Нет связи', 'Подождите подключения к серверу и повторите действие.');
+          return;
+        }
         socket.emit('cell:purchase', { cellRef, cellName: `Участок ${cellRef}` }, (res) => {
           if (res?.action === 'auction' || res?.ok) {
             // auction:created придёт через WS
@@ -784,7 +792,8 @@ const RegionMap = ({ onComplete, onNext, onBack, onMenu }) => {
 
   const handleDashboardBid = async (cellRef, amount) => {
     const socket = getSocket();
-    if (socket?.connected && player.sessionId) {
+    if (player.sessionId) {
+      if (!socket?.connected) return false;
       return new Promise(resolve => {
         socket.emit('auction:bid', { cellRef, amount }, (res) => { resolve(res?.ok ?? false); });
       });
@@ -805,7 +814,11 @@ const RegionMap = ({ onComplete, onNext, onBack, onMenu }) => {
     const { cellRef } = gridConfirmModal;
     setGridConfirmModal(null);
     const socket = getSocket();
-    if (socket?.connected && player.sessionId) {
+    if (player.sessionId) {
+      if (!socket?.connected) {
+        showAlert('Нет связи', 'Подождите подключения к серверу и повторите действие.');
+        return;
+      }
       socket.emit('auction:leave', { cellRef }, () => { });
     } else {
       unregisterFromAuction(cellRef);

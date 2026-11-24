@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import RegionMap from './RegionMap/RegionMap';
 import ResearchPanel from './Research/ResearchPanel';
 import EventsZone from './Events/EventsZone';
@@ -19,20 +19,17 @@ const FIELD_TO_SCREEN = { 0: 'region_map', 1: 'research', 2: 'events', 3: 'field
 const GameBoard = () => {
     const setCurrentScreen = useGameStore(s => s.setCurrentScreen);
     const savedScreen      = useGameStore(s => s.game.currentScreen);
+    const lastYearRef = useRef(null);
 
-    // Восстанавливаем expandedField из Zustand (localStorage) при монтировании
-    const [expandedField, setExpandedFieldRaw] = useState(() =>
-        savedScreen != null ? (SCREEN_TO_FIELD[savedScreen] ?? null) : null
-    );
+    const expandedField = savedScreen != null ? (SCREEN_TO_FIELD[savedScreen] ?? null) : null;
     const [showInfoCards, setShowInfoCards] = useState(false);
     const [selectedInfoCard, setSelectedInfoCard] = useState(null);
     const [isWideScreen, setIsWideScreen] = useState(window.innerWidth > 1580);
     const [viewMode, setViewMode] = useState(null);
 
-    // Обёртка: при каждом изменении сохраняем в Zustand → localStorage
+    // Текущий экран хранится в Zustand и восстанавливается вместе с сессией.
     const setExpandedField = (val) => {
         setCurrentScreen(val != null ? (FIELD_TO_SCREEN[val] ?? null) : null);
-        setExpandedFieldRaw(val);
     };
 
     const {
@@ -45,6 +42,29 @@ const GameBoard = () => {
     } = useGameStore();
 
     const MAX_LUS_PER_TEAM = player.sessionConfig?.maxLUsPerTeam ?? 5;
+
+    useEffect(() => {
+        if (!player.sessionId) { lastYearRef.current = null; return; }
+        const year = globalTimer.currentYear;
+        const previousYear = lastYearRef.current;
+        lastYearRef.current = year;
+        if (previousYear == null || year <= previousYear) return;
+        const frame = window.requestAnimationFrame(() => {
+            useGameStore.setState(st => ({
+                game: {
+                    ...st.game,
+                    currentLUProgress: Object.fromEntries(Object.entries(st.game.currentLUProgress || {}).map(([ref, progress]) => [
+                        ref, { ...progress, researchCompleted: false, eventsCompleted: false,
+                            fieldWorkCompleted: false, resultsCompleted: false },
+                    ])),
+                },
+            }));
+            if ((SCREEN_TO_FIELD[useGameStore.getState().game.currentScreen] ?? -1) > 0) {
+                setCurrentScreen('research');
+            }
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [player.sessionId, globalTimer.currentYear, setCurrentScreen]);
 
     const currentLU = getCurrentLU();
     const set = useGameStore.setState;
@@ -138,7 +158,7 @@ const GameBoard = () => {
     const getActiveField = () => {
         if (infoCards.length === 0 && ownedGridCellsCount === 0) return 0;
         const luResearch = game.currentLUProgress?.[progressKey] || {};
-        if (!luResearch.researchCompleted && !researchDone) return 1;
+        if (!researchDone && (player.sessionId || !luResearch.researchCompleted)) return 1;
         if (!luResearch.eventsCompleted) return 2;
         if (!luResearch.fieldWorkCompleted) return 3;
         if (!luResearch.resultsCompleted) return 4;
@@ -168,7 +188,7 @@ const GameBoard = () => {
     const isStageCompleted = (fieldIndex) => {
         const progress = getCurrentLUProgress();
         switch (fieldIndex) {
-            case 1: return progress.researchCompleted || researchDone;
+            case 1: return player.sessionId ? researchDone : progress.researchCompleted || researchDone;
             case 2: return progress.eventsCompleted || false;
             case 3: return progress.fieldWorkCompleted || false;
             case 4: return progress.resultsCompleted || false;

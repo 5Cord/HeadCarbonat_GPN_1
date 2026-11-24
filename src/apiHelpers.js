@@ -10,7 +10,7 @@ let _socket = null;
 export function getSocket() { return _socket; }
 
 export function connectSocket(token, sessionId, callbacks = {}) {
-  if (_socket?.connected && _socket?._sessionId === sessionId) return _socket;
+  if (_socket?.connected && _socket?._sessionId === sessionId && _socket?._teamToken === token) return _socket;
   if (_socket) _socket.disconnect();
 
   _socket = socketIO(WS_URL, {
@@ -23,11 +23,11 @@ export function connectSocket(token, sessionId, callbacks = {}) {
   });
 
   _socket._sessionId = sessionId;
+  _socket._teamToken = token;
 
   _socket.on('connect', () => {
     console.log('🔌  Socket connected:', _socket.id);
     callbacks.onConnect?.();
-    _socket.emit('state:sync');
   });
 
   _socket.on('disconnect', (reason) => {
@@ -58,12 +58,17 @@ export function connectSocket(token, sessionId, callbacks = {}) {
   _socket.on('session:started',   callbacks.onSessionStarted   || (() => {}));
   _socket.on('session:finished',  callbacks.onSessionFinished  || (() => {}));
   _socket.on('refusal:started',   callbacks.onRefusalStarted   || (() => {}));
+  _socket.on('refusal:required',  callbacks.onRefusalRequired  || (() => {}));
   _socket.on('refusal:expired',   callbacks.onRefusalExpired   || (() => {}));
   _socket.on('refusal:completed', callbacks.onRefusalCompleted || (() => {}));
   _socket.on('game:over',         callbacks.onGameOver         || (() => {}));
   _socket.on('state:full',        callbacks.onFullState        || (() => {}));
+  _socket.on('state:team',        callbacks.onTeamState        || (() => {}));
+  _socket.on('team:refresh',      callbacks.onTeamRefresh      || (() => {}));
+  _socket.on('lu:team_purchase',  callbacks.onTeamLuPurchase   || (() => {}));
   _socket.on('budget:updated',    callbacks.onBudgetUpdated    || (() => {}));
   _socket.on('year:advanced',     callbacks.onYearAdvanced     || (() => {}));
+  _socket.on('year:ready_status', callbacks.onYearReadyStatus || (() => {}));
 
   _socket.on('fieldwork:team_update',      callbacks.onFieldworkTeamUpdate      || (() => {}));
   _socket.on('events:team_update',         callbacks.onEventsTeamUpdate         || (() => {}));

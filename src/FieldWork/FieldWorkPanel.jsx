@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { FIELD_WORK_BLOCKS, calculateTotalCost, calculateQualityScore, prepareFieldWorkForAPI } from './Fieldworkdata';
+import { FIELD_WORK_BLOCKS, calculateTotalCost, calculateQualityScore, areFieldWorkCardsComplete } from './Fieldworkdata';
 import useGameStore from '../../store/gameStore';
 import GlobalTimer from '../GlobalTimer';
 import styles from './FieldWorkPanel.module.css';
@@ -32,15 +32,21 @@ const calcAvgRank = (selections, blocks) => {
 
 
 const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }) => {
-  const { player, gridCells, research, fieldWork, events, licenseUnits,
+  const { player, gridCells, research, fieldWork, events, licenseUnits, connectionStatus,
     resetEventCardsForNewYear, applyYearTransitionForAllLUs, advanceToNextYear,
-    setNavigateToRefusal,
+    setNavigateToRefusal, setFieldWorkUI,
   } = useGameStore();
   const displayCellRef = ref => getDisplayCellRef(ref, player.sessionConfig?.regionMapRotation);
   const { setGlobalPhase } = useGameStore();
   const globalYear = useGameStore(s => s.game.currentYear);
   const timeRemaining = useGameStore(s => s.globalTimer.timeRemaining);
   const isLastYear = globalYear >= 10;
+  const [savedToast, setSavedToast] = useState(false);
+  const toastTimerRef = useRef(null);
+  const [showYearEndModal, setShowYearEndModal] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  const [readyCount, setReadyCount] = useState(0);
+  const [totalCount, setTotalCount] = useState(0);
 
 
   useEffect(() => {
@@ -80,13 +86,18 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
   }, []);
 
   useEffect(() => {
+    if (player.sessionId) return;
     if (timeRemaining > 0) return;
     if (showYearEndModal || waiting) return;
-    if ([3, 5].includes(globalYear)) { setNavigateToRefusal(true); return; }
-    setShowYearEndModal(true);
-  }, [timeRemaining]);
+    const timer = setTimeout(() => {
+      if ([3, 5].includes(globalYear)) setNavigateToRefusal(true);
+      else setShowYearEndModal(true);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [timeRemaining, player.sessionId, showYearEndModal, waiting, globalYear, setNavigateToRefusal]);
 
   const confirmNextYear = () => {
+    if (player.sessionId && !getSocket()?.connected) return;
     setShowYearEndModal(false);
     const socket = getSocket();
     const isOnline = !!(socket?.connected && player.sessionId);
@@ -112,72 +123,46 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
     auctionPrice: c.auctionPrice || 0,
   }));
 
-  const [activeLUId, setActiveLUId] = useState(
-    () => currentLUProp?.id || currentLUProp?.cellRef || ownedCells[0]?.cellRef || null
-  );
-  const activeLU = ownedCells.find(l => l.cellRef === activeLUId) || ownedCells[0] || null;
+  const fieldWorkUI = fieldWork.ui?.year === globalYear ? fieldWork.ui : {};
+  const preferredLUId = fieldWorkUI.activeLUId || currentLUProp?.id || currentLUProp?.cellRef;
+  const activeLU = ownedCells.find(l => l.cellRef === preferredLUId) || ownedCells[0] || null;
+  const activeLUId = activeLU?.cellRef || null;
+  const setActiveLUId = (id) => setFieldWorkUI({ activeLUId: id, pendingSelection: null });
   const luId = activeLU?.cellRef || null;
 
   const researchProg = luId ? (research.progressByLU[luId] || null) : null;
   const evScore = luId ? (events.lineScores?.[luId] ?? 0) : 0;
 
-  const avail = (() => {
-    if (evScore < 0 || !researchProg) return [];
-    const chosenColThisYear = researchProg.columnsByYear?.[globalYear];
-    const mobThisYear = researchProg.mobilizedColumnsByYear?.[globalYear] || [];
+  const getAvailableBlocks = cellRef => {
+    const progress = research.progressByLU[cellRef];
+    if (!progress) return [];
+    const chosenColThisYear = progress.columnsByYear?.[globalYear];
+    const mobThisYear = progress.mobilizedColumnsByYear?.[globalYear] || [];
     if (mobThisYear.length > 0) return FIELD_WORK_BLOCKS.filter(b => mobThisYear.includes(b.mobWorkId));
     if (chosenColThisYear) return FIELD_WORK_BLOCKS.filter(b => b.mobWorkId === chosenColThisYear);
     return [];
-  })();
+  };
+  const avail = evScore < 0 || !luId ? [] : getAvailableBlocks(luId);
 
 
   const getYearSelections = useCallback((id, year) => {
-    return fieldWork.selectionsByLU[id]?.selectionsByYear?.[year] || {};
+    const work = fieldWork.selectionsByLU[id];
+    return work?.draftSelectionsByYear?.[year] || work?.selectionsByYear?.[year] || {};
   }, [fieldWork.selectionsByLU]);
 
-  const [selections, setSelections] = useState(() => getYearSelections(luId, globalYear));
-  const [pendingSelection, setPendingSelection] = useState(null);
-  const [lockedCardIds, setLockedCardIds] = useState(new Set());
-
-  useEffect(() => {
-    setSelections(getYearSelections(luId, globalYear));
-    setPendingSelection(null);
-    setLockedCardIds(new Set());
-  }, [luId, globalYear]);
-
-  useEffect(() => {
-    if (!luId) return;
-    const tc = calculateTotalCost(selections, avail);
-    const qs = calculateQualityScore(selections, avail);
-    const avgRank = calcAvgRank(selections, avail);
-
-    useGameStore.setState(st => {
-      const prev = st.fieldWork.selectionsByLU[luId] || {};
-      const prevByYear = prev.selectionsByYear || {};
-      const prevMeta = prev.metaByYear || {};
-      return {
-        fieldWork: {
-          ...st.fieldWork,
-          selectionsByLU: {
-            ...st.fieldWork.selectionsByLU,
-            [luId]: {
-              ...prev, selections, totalCost: tc, qualityScore: qs, avgRank,
-              availableBlocks: avail.map(b => b.blockId),
-              metaByYear: { ...prevMeta, [globalYear]: { totalCost: tc, qualityScore: qs, avgRank } },
-            },
-          },
-        },
-      };
-    });
-  }, [selections, luId, globalYear]);
+  const selections = getYearSelections(luId, globalYear);
+  const pendingSelection = fieldWorkUI.pendingSelection?.luId === luId
+    && selections[fieldWorkUI.pendingSelection.cardId] == null
+    ? fieldWorkUI.pendingSelection : null;
+  const setPendingSelection = (selection) => setFieldWorkUI({
+    pendingSelection: selection ? { ...selection, luId } : null,
+  });
 
 
   const tc = calculateTotalCost(selections, avail);
   const totCards = avail.reduce((s, b) => s + b.cards.length, 0);
   const selCards = Object.keys(selections).filter(k => avail.some(b => b.cards.some(c => c.cardId === k))).length;
   const canAfford = player.budget >= tc;
-
-  const doSelect = (cardId, rank) => setSelections(prev => ({ ...prev, [cardId]: rank }));
 
   const buildDetailedSelections = (sel, blocks) => {
     const details = [];
@@ -205,76 +190,114 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
     return details;
   };
 
-  const saveToServer = (sel, blocks, budgetAfter) => {
-    const socket = getSocket();
-    if (!socket?.connected || !player.sessionId) return;
-
-    const totalCost     = calculateTotalCost(sel, blocks);
-    const qualityScore  = calculateQualityScore(sel, blocks);
-    const avgR          = calcAvgRank(sel, blocks);
-    const detailedCards = buildDetailedSelections(sel, blocks);
-
-    socket.emit('fieldwork:save', {
-      luId,
-      year: globalYear,
-      data: {
-        selections:     detailedCards,
-        selectionsRaw:  sel,
-        totalCost,
-        qualityScore,
-        avgRank:        avgR,
-        budgetAfter:    budgetAfter ?? useGameStore.getState().player.budget,
-        availableBlocks: blocks.map(b => b.blockId),
-        completed:      true,
-      },
-    }, (res) => {
-      if (!res?.ok) console.warn('fieldwork:save failed:', res?.error);
-      else console.log(`🏕 fieldwork:save ok — год ${globalYear} ЛУ ${luId} cost=${totalCost}`);
-    });
-  };
+  const [saveError, setSaveError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
   const autoSave = (confirmedSelections) => {
+    if (savingRef.current || !luId) return;
     const cost = calculateTotalCost(confirmedSelections, avail);
-    let newBudget;
-
-    useGameStore.setState(st => {
-      const prev = st.fieldWork.selectionsByLU[luId] || {};
-      const previousCost = calculateTotalCost(prev.selectionsByYear?.[globalYear] || {}, avail);
-      const change = cost - previousCost;
-      newBudget = st.player.budget - change;
-      return {
-        player: { ...st.player, budget: newBudget },
-        fieldWork: {
-          ...st.fieldWork,
-          totalSpent: (st.fieldWork.totalSpent || 0) + change,
-          totalSpentByYear: {
-            ...st.fieldWork.totalSpentByYear,
-            [globalYear]: (st.fieldWork.totalSpentByYear?.[globalYear] || 0) + change,
-          },
-          selectionsByLU: {
-            ...st.fieldWork.selectionsByLU,
-            [luId]: {
-              ...prev,
-              selectionsByYear: { ...(prev.selectionsByYear || {}), [globalYear]: confirmedSelections },
+    const commit = serverBudget => {
+      useGameStore.setState(st => {
+        const prev = st.fieldWork.selectionsByLU[luId] || {};
+        const previousCost = calculateTotalCost(prev.selectionsByYear?.[globalYear] || {}, avail);
+        const change = cost - previousCost;
+        const qualityScore = calculateQualityScore(confirmedSelections, avail);
+        const avgRank = calcAvgRank(confirmedSelections, avail);
+        return {
+          player: { ...st.player, budget: serverBudget ?? st.player.budget - change },
+          fieldWork: {
+            ...st.fieldWork,
+            totalSpent: (st.fieldWork.totalSpent || 0) + change,
+            totalSpentByYear: {
+              ...st.fieldWork.totalSpentByYear,
+              [globalYear]: (st.fieldWork.totalSpentByYear?.[globalYear] || 0) + change,
+            },
+            selectionsByLU: {
+              ...st.fieldWork.selectionsByLU,
+              [luId]: {
+                ...prev,
+                selectionsByYear: { ...(prev.selectionsByYear || {}), [globalYear]: confirmedSelections },
+                totalCost: cost, qualityScore, avgRank,
+                metaByYear: { ...(prev.metaByYear || {}), [globalYear]: { totalCost: cost, qualityScore, avgRank } },
+              },
             },
           },
-        },
-      };
+        };
+      });
+      setSaveError('');
+      setSavedToast(true);
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => setSavedToast(false), 2500);
+    };
+
+    if (!player.sessionId) { commit(null); return; }
+    const socket = getSocket();
+    if (!socket?.connected) {
+      setSaveError('Выбор сохранён на устройстве. Повторите сохранение после восстановления связи.');
+      return;
+    }
+    savingRef.current = true;
+    setSaving(true);
+    setSaveError('');
+    socket.timeout(10000).emit('fieldwork:save', {
+      luId, year: globalYear,
+      data: {
+        selections: buildDetailedSelections(confirmedSelections, avail),
+        selectionsRaw: confirmedSelections,
+        totalCost: cost,
+        qualityScore: calculateQualityScore(confirmedSelections, avail),
+        avgRank: calcAvgRank(confirmedSelections, avail),
+        availableBlocks: avail.map(b => b.blockId),
+        completed: true,
+      },
+    }, (error, response) => {
+      savingRef.current = false;
+      setSaving(false);
+      if (error || !response?.ok) {
+        setSaveError('Не удалось подтвердить полевые работы. Выбор сохранён; повторите попытку.');
+        return;
+      }
+      commit(response.newBudget);
     });
-
-    saveToServer(confirmedSelections, avail, newBudget);
-
-    setSavedToast(true);
-    clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setSavedToast(false), 2500);
   };
+
+  useEffect(() => {
+    if (!player.sessionId || connectionStatus !== 'connected') return;
+    const drafts = Object.entries(fieldWork.selectionsByLU).flatMap(([cellRef, work]) => {
+      const draft = work?.draftSelectionsByYear?.[globalYear];
+      const blocks = getAvailableBlocks(cellRef);
+      return draft && Object.keys(draft).length && !work?.selectionsByYear?.[globalYear]
+        && blocks.length && !areFieldWorkCardsComplete(draft, blocks)
+        ? [{ cellRef, draft, blocks }] : [];
+    });
+    if (!drafts.length) return;
+    const timer = setTimeout(() => {
+      const socket = getSocket();
+      if (!socket?.connected) return;
+      drafts.forEach(({ cellRef, draft, blocks }) => {
+        socket.timeout(5000).emit('fieldwork:save', {
+          luId: cellRef, year: globalYear,
+          data: {
+            selections: buildDetailedSelections(draft, blocks),
+            selectionsRaw: draft,
+            completed: false,
+          },
+        }, (error, response) => {
+          if (error || !response?.ok) console.warn('fieldwork draft save failed:', response?.error);
+        });
+      });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [fieldWork.selectionsByLU, research.progressByLU, connectionStatus, globalYear, player.sessionId]);
 
   const getStatus = (cellRef) => {
     const p = research.progressByLU[cellRef];
     const sc = events.lineScores?.[cellRef] ?? 0;
     const yearSel = fieldWork.selectionsByLU[cellRef]?.selectionsByYear?.[globalYear];
     if (sc < 0) return 'failed';
-    if (yearSel && Object.keys(yearSel).length > 0) return 'done';
+    const blocks = getAvailableBlocks(cellRef);
+    if (areFieldWorkCardsComplete(yearSel, blocks)) return 'done';
     if (!p || !(p.mobilizedColumns?.length)) return 'noResearch';
     return 'ready';
   };
@@ -285,29 +308,23 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
   // ЛУ считается «есть реальная работа» только если статус ready И есть блоки для этого года
   const isLUWorkable = (cellRef) => {
     if (getStatus(cellRef) !== 'ready') return false;
-    const resP = research.progressByLU[cellRef];
     const sc = events.lineScores?.[cellRef] ?? 0;
-    if (sc < 0 || !resP) return false;
-    const mobThisYear = resP.mobilizedColumnsByYear?.[globalYear] || [];
-    if (mobThisYear.length > 0) return FIELD_WORK_BLOCKS.some(b => mobThisYear.includes(b.mobWorkId));
-    const chosenCol = resP.columnsByYear?.[globalYear];
-    return !!chosenCol && FIELD_WORK_BLOCKS.some(b => b.mobWorkId === chosenCol);
+    return sc >= 0 && getAvailableBlocks(cellRef).length > 0;
   };
   const canProceed = allFieldWorkDone || !ownedCells.some(lu => isLUWorkable(lu.cellRef));
   const isLocked = luId ? getStatus(luId) === 'done' : false;
+
+  useEffect(() => {
+    if (connectionStatus !== 'connected' || !luId || isLocked
+        || !areFieldWorkCardsComplete(selections, avail)) return;
+    const timer = setTimeout(() => autoSave(selections), 0);
+    return () => clearTimeout(timer);
+  }, [connectionStatus, luId, globalYear, fieldWork.selectionsByLU]);
 
   const handleBack = useCallback(() => {
     if (onBack) onBack();
     else console.warn('onBack callback not provided');
   }, [onBack]);
-
-  const [savedToast, setSavedToast] = useState(false);
-  const toastTimerRef = useRef(null);
-
-  const [showYearEndModal, setShowYearEndModal] = useState(false);
-  const [waiting, setWaiting] = useState(false);
-  const [readyCount, setReadyCount] = useState(0);
-  const [totalCount, setTotalCount] = useState(0);
 
   const [shuffledOptions] = useState(() => {
     const map = {};
@@ -383,7 +400,8 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
                   {yearMeta?.totalCost > 0 && <span className={styles.metaCost}>{yearMeta.totalCost} млн</span>}
                 </div>
                 {status === 'ready' && (() => {
-                  const yearSel = fieldWork.selectionsByLU[lu.cellRef]?.selectionsByYear?.[globalYear];
+                  const yearSel = fieldWork.selectionsByLU[lu.cellRef]?.draftSelectionsByYear?.[globalYear]
+                    || fieldWork.selectionsByLU[lu.cellRef]?.selectionsByYear?.[globalYear];
                   const selCount = yearSel ? Object.keys(yearSel).length : 0;
                   return selCount > 0
                     ? <div className={styles.cardCountBadge}>{selCount} карт. выбрано</div>
@@ -449,7 +467,7 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
               <div className={styles.blockCards}>
                 {block.cards.map(card => {
                   const chosen = selections[card.cardId];
-                  const cardLocked = isLocked || lockedCardIds.has(card.cardId);
+                  const cardLocked = isLocked || chosen != null;
                   return (
                     <div key={card.cardId}
                       className={[styles.card, styles['cardGrp_' + block.groupColor], chosen ? styles.cardHasSel : styles.cardNoSel, cardLocked ? styles.cardConfirmed : ''].join(' ')}>
@@ -459,7 +477,7 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
                       </div>
                       <div className={styles.cardOpts}>
                         {(shuffledOptions[card.cardId] || card.options).map(opt => {
-                          const cardLocked = isLocked || lockedCardIds.has(card.cardId);
+                          const cardLocked = isLocked || chosen != null;
                           return (
                             <button key={opt.rank}
                               className={[styles.optBtn, chosen === opt.rank ? styles.optSel : '', cardLocked ? styles.optLocked : ''].join(' ')}
@@ -500,6 +518,14 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
 
       {savedToast && (
         <div className={styles.savedToast}>Работы сохранены</div>
+      )}
+      {activeLU && totCards > 0 && selCards === totCards && !isLocked && (
+        <div className={styles.bottomBar}>
+          <button type="button" className={styles.modalConfirmBtn} onClick={() => autoSave(selections)} disabled={saving}>
+            {saving ? 'Сохраняем...' : 'Сохранить выбранные работы'}
+          </button>
+          {saveError && <span role="alert" style={{ color: '#c62828' }}>{saveError}</span>}
+        </div>
       )}
 
       {showYearEndModal && (
@@ -570,11 +596,24 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
               </button>
               <button className={styles.modalConfirmBtn} onClick={() => {
                 const newSelections = { ...selections, [pendingSelection.cardId]: pendingSelection.rank };
-                const newLockedIds  = new Set([...lockedCardIds, pendingSelection.cardId]);
-                setSelections(newSelections);
-                setLockedCardIds(newLockedIds);
+                useGameStore.setState(st => {
+                  const prev = st.fieldWork.selectionsByLU[luId] || {};
+                  return { fieldWork: {
+                    ...st.fieldWork,
+                    selectionsByLU: {
+                      ...st.fieldWork.selectionsByLU,
+                      [luId]: {
+                        ...prev,
+                        draftSelectionsByYear: {
+                          ...(prev.draftSelectionsByYear || {}),
+                          [globalYear]: newSelections,
+                        },
+                      },
+                    },
+                  } };
+                });
                 setPendingSelection(null);
-                if (newLockedIds.size >= totCards) {
+                if (areFieldWorkCardsComplete(newSelections, avail)) {
                   autoSave(newSelections);
                 }
               }}>

@@ -9,6 +9,7 @@ import BugReportModal from './BugReportModal';
 import useGameStore from '../store/gameStore';
 import useGlobalTimer from './useGlobalTimer';
 import useSocket from './useSocket';
+import { getSocket } from './apiHelpers';
 import './App.css';
 
 // ─── DEV Reset Button ─────────────────────────────────────────────────────────
@@ -166,6 +167,12 @@ function App() {
     leaveSession();
   };
 
+  const handleRetryConnection = () => {
+    const socket = getSocket();
+    if (socket?.connected) socket.emit('request_full_state');
+    else socket?.connect();
+  };
+
   const btnBase = {
     padding: '6px 14px',
     background: 'rgba(10,34,64,0.85)',
@@ -182,7 +189,7 @@ function App() {
   return (
     <>
       <GameBoard />
-      {player.sessionId && connectionStatus !== 'connected' && (
+      {player.sessionId && !['connected', 'reconnecting'].includes(connectionStatus) && (
         <div style={{ position: 'fixed', inset: 0, zIndex: 10001, background: 'rgba(5,15,30,0.88)', display: 'grid', placeItems: 'center', padding: 24 }}>
           <div style={{ maxWidth: 440, background: '#fff', color: '#17324d', padding: 28, borderRadius: 14, textAlign: 'center' }}>
             <h2>{connectionStatus === 'kicked' ? 'Команда исключена из сессии' : connectionStatus === 'revoked' ? 'Доступ перенесён' : 'Ожидаем подключение'}</h2>
@@ -191,7 +198,7 @@ function App() {
               : connectionStatus === 'revoked'
               ? 'Команда вошла с другого устройства. На этом устройстве действия больше недоступны.'
               : 'Связь с сервером прервана. Игровые действия возобновятся после синхронизации.'}</p>
-            <button onClick={connectionStatus === 'revoked' || connectionStatus === 'kicked' ? handleLeave : () => window.location.reload()} style={{ ...btnBase, background: '#17324d' }}>
+            <button onClick={connectionStatus === 'revoked' || connectionStatus === 'kicked' ? handleLeave : handleRetryConnection} style={{ ...btnBase, background: '#17324d' }}>
               {connectionStatus === 'revoked' || connectionStatus === 'kicked' ? 'Вернуться к входу' : 'Повторить подключение'}
             </button>
           </div>

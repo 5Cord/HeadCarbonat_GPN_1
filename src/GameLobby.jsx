@@ -369,8 +369,9 @@ const GameLobby = () => {
         const prevTeamId = useGameStore.getState().player.teamId;
         const newSessionId  = result.sessionConfig?.sessionId;
         const savedTeamId = readSavedTeam()?.teamId;
-        const sameLocalTeam = prevTeamId === result.teamId
-            || (!prevSessionId && savedTeamId === result.teamId);
+        const savedSessionId = readSavedTeam()?.sessionId;
+        const sameLocalTeam = (prevTeamId === result.teamId && prevSessionId === newSessionId)
+            || (!prevSessionId && savedTeamId === result.teamId && savedSessionId === newSessionId);
 
         if (!sameLocalTeam) {
             // На новом устройстве не смешиваем данные старой команды с восстановлением из БД.
@@ -406,6 +407,7 @@ const GameLobby = () => {
         localStorage.setItem('auth_token', result.token);
         localStorage.setItem('last_team', JSON.stringify({
             teamId: result.teamId,
+            sessionId: newSessionId,
             name: result.teamName,
             members: result.members || [],
             code,

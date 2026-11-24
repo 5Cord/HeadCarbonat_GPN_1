@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { MOBILIZATION_WORKS, normalizeResearchConfig, isResearchDoneForYear } from './researchData';
+import { MOBILIZATION_WORKS, normalizeResearchConfig, isResearchDoneForYear, getResearchSelectionDraft, hasResearchPurchasesForSelection } from './researchData';
 import useGameStore from '../../store/gameStore';
 import GlobalTimer from '../GlobalTimer';
 import styles from './ResearchPanel.module.css';
@@ -55,6 +55,7 @@ const defaultProgress = () => ({
   mobilizedColumns: [],
   columnsByYear: {},
   skippedYears: [],
+  completedYears: [],
   purchasedWorks: [],
   purchasedWorksByYear: {},
   purchasedCellsByYear: {},
@@ -88,10 +89,10 @@ const getColGroup = (colId) => MOB_GROUPS.find(g => g.ids.includes(colId)) || MO
 
 export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   const {
-    player, gridCells, licenseUnits, research, events, fieldWork,
+    player, gridCells, licenseUnits, research, events, fieldWork, results,
     markYearSkippedForLU, resetEventCardsForNewYear, applyYearTransitionForAllLUs,
     setGlobalPhase, pauseGlobalTimer, resumeGlobalTimer, stopGlobalTimer,
-    advanceToNextYear,
+    advanceToNextYear, setResultsYearEnd,
   } = useGameStore();
 
   const globalTimer = useGameStore(s => s.globalTimer);
@@ -109,18 +110,25 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   const displayCellRef = ref => getDisplayCellRef(ref, mapRotation);
 
   const persistResearchProgress = (luId, progress, year = globalYear) => {
-    if (!isOnline || !progress) return;
-    socket.emit('research:save', {
-      luId, year,
-      data: {
-        columnId: progress.columnsByYear?.[year] || null,
-        purchasedWorks: progress.purchasedWorksByYear?.[year] || [],
-        successRates: progress.successRatesByYear?.[year] || {},
-        totalSpent: progress.spentByYear?.[year] || 0,
-        skipped: (progress.skippedYears || []).includes(year),
-      },
-    }, res => {
-      if (!res?.ok) console.warn('research:save failed:', res?.error);
+    if (!player.sessionId) return Promise.resolve({ ok: true });
+    const currentSocket = getSocket();
+    if (!currentSocket?.connected || !progress) return Promise.resolve({ ok: false, error: 'DISCONNECTED' });
+    return new Promise(resolve => {
+      currentSocket.timeout(10000).emit('research:save', {
+        luId, year,
+        data: {
+          columnId: progress.columnsByYear?.[year] || null,
+          purchasedWorks: progress.purchasedWorksByYear?.[year] || [],
+          successRates: progress.successRatesByYear?.[year] || {},
+          totalSpent: progress.spentByYear?.[year] || 0,
+          skipped: (progress.skippedYears || []).includes(year),
+          completed: (progress.completedYears || []).includes(year),
+        },
+      }, (error, result) => {
+        const response = error ? { ok: false, error: 'TIMEOUT' } : result;
+        if (!response?.ok) console.warn('research:save failed:', response?.error);
+        resolve(response ?? { ok: false, error: 'NO_RESPONSE' });
+      });
     });
   };
 
@@ -137,12 +145,16 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   const [showCompanyExchangeModal, setShowCompanyExchangeModal] = useState(false);
   const [exchangeMyRef, setExchangeMyRef] = useState(null);
   const [exchangeCompanyRef, setExchangeCompanyRef] = useState(null);
+  const [exchangeError, setExchangeError] = useState('');
   const [showYearConfirm, setShowYearConfirm] = useState(false);
   const [refusalRefs, setRefusalRefs] = useState([]);
 
   const keepCount = globalYear === 5 ? 1 : 2;
   const requiredRefusalCount = Math.max(0, Object.keys(gridCells.owned).length - keepCount);
   const [purchaseModal, setPurchaseModal] = useState(null);
+  const [purchasePending, setPurchasePending] = useState(false);
+  const [purchaseError, setPurchaseError] = useState('');
+  const purchasePendingRef = useRef(false);
 
   const [refusalLeft, setRefusalLeft] = useState(0);
   const [inRefusal, setInRefusal] = useState(false);
@@ -152,21 +164,57 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   const [refusalSaving, setRefusalSaving] = useState(false);
   const [refusalError, setRefusalError] = useState('');
 
-  const [selectedLUs, setSelectedLUs] = useState([]);
-  const [selectedCol, setSelectedCol] = useState(null);
-  const [activeLU, setActiveLU] = useState(null);
-  const [sessionCount, setSessionCount] = useState(0);
+  const { selectedLUs, selectedCol, activeLURef } = getResearchSelectionDraft(
+    research, globalYear, player.teamId, player.sessionId, gridCells.owned);
+  const activeLU = activeLURef && gridCells.owned[activeLURef]
+    ? gridCells.owned[activeLURef]
+    : selectedLUs.length ? gridCells.owned[selectedLUs[0]] : null;
+
+  const updateSelectionDraft = change => useGameStore.setState(st => {
+    const previous = st.research.selectionDraft;
+    const current = previous?.year === globalYear
+      && previous?.teamId === st.player.teamId
+      && previous?.sessionId === st.player.sessionId
+      ? previous : { selectedLUs: [], selectedCol: null, activeLURef: null };
+    const next = change(current);
+    return { research: {
+      ...st.research,
+      selectionDraft: {
+        ...next, year: globalYear, teamId: st.player.teamId, sessionId: st.player.sessionId,
+      },
+    } };
+  });
+  const setSelectedLUs = value => updateSelectionDraft(current => {
+    const next = typeof value === 'function' ? value(current.selectedLUs) : value;
+    return {
+      ...current,
+      selectedLUs: next,
+      selectedCol: next.length ? current.selectedCol : null,
+      activeLURef: next.includes(current.activeLURef) ? current.activeLURef : next[0] ?? null,
+    };
+  });
+  const setActiveLU = lu => updateSelectionDraft(current => ({
+    ...current, activeLURef: lu?.cellRef ?? null,
+  }));
+  const [confirmPending, setConfirmPending] = useState(false);
+  const [confirmError, setConfirmError] = useState('');
 
   const [waiting, setWaiting] = useState(false);
   const [readyCount, setReadyCount] = useState(0);
   const [totalCount, setTotalCount] = useState(0);
   const [readyTeamIds, setReadyTeamIds] = useState([]);
+  const [yearReadyError, setYearReadyError] = useState('');
+  const savedWaiting = results.yearEnd?.year === globalYear && results.yearEnd.step === 'waiting';
+  const waitingReadyCount = savedWaiting ? results.yearEnd.readyCount ?? 0 : readyCount;
+  const waitingTotalCount = savedWaiting ? results.yearEnd.totalCount ?? 0 : totalCount;
+  const waitingReadyTeams = savedWaiting ? results.yearEnd.readyTeamIds || [] : readyTeamIds;
 
   useEffect(() => {
     setGlobalPhase('RESEARCH');
   }, []);
 
   useEffect(() => {
+    if (player.sessionId) return;
     if (timeRemaining > 0) return;
     if (inRefusal) return;
     handleYearEnd();
@@ -319,15 +367,21 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   };
 
   const goToNextYear = useCallback(() => {
+    if (player.sessionId && !socket?.connected) return;
     stopRefusalTimer();
     setShowRefusalModal(false);
     setRefusalRefs([]);
   }, [stopRefusalTimer]);
 
   const confirmNextYear = useCallback(() => {
+    if (player.sessionId && !socket?.connected) {
+      setYearReadyError('Нет связи с сервером. Повторите попытку после подключения.');
+      return;
+    }
     clearInterval(resultsTimerRef.current);
     setShowYearResultsModal(false);
     setResultsTimeRemaining(RESULTS_DURATION);
+    setYearReadyError('');
 
     if (globalYear === 8 && !showPipelineModal) {
       setShowPipelineModal(true);
@@ -340,11 +394,19 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
     if (isOnline) {
       setWaiting(true);
       setReadyCount(0);
-      resetEventCardsForNewYear(globalYear + 1);
-      applyYearTransitionForAllLUs(globalYear);
-
-      socket.emit('year:ready', { year: globalYear }, (res) => {
-        if (res) { setReadyCount(res.readyCount); setTotalCount(res.totalCount); }
+      setResultsYearEnd({ step: 'waiting', readyCount: 0, totalCount: 0, readyTeamIds: [], teams: [] });
+      socket.timeout(10000).emit('year:ready', { year: globalYear }, (error, res) => {
+        if (error || !res?.ok) {
+          setWaiting(false);
+          setResultsYearEnd({ step: null });
+          if (res?.error !== 'REFUSAL_REQUIRED') {
+            setYearReadyError('Не удалось подтвердить переход. Повторите попытку.');
+            setShowYearResultsModal(true);
+          }
+          return;
+        }
+        setReadyCount(res.readyCount);
+        setTotalCount(res.totalCount);
       });
     } else {
       const nextYear = globalYear + 1;
@@ -352,7 +414,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
       applyYearTransitionForAllLUs(globalYear);
       advanceToNextYear();
     }
-  }, [globalYear, isOnline, socket, showPipelineModal]);
+  }, [globalYear, isOnline, socket, showPipelineModal, player.sessionId, setResultsYearEnd]);
 
 
   const _applyRefusalLocally = useCallback((refsToRemove, assignLocalScenarios = true) => {
@@ -471,6 +533,11 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
 
   const handleCompanyExchange = () => {
     if (!exchangeMyRef || !exchangeCompanyRef) return;
+    setExchangeError('');
+    if (player.sessionId && !socket?.connected) {
+      setExchangeError('Нет связи с сервером. Подождите подключения и повторите обмен.');
+      return;
+    }
     const st = useGameStore.getState();
     const newOwned = { ...st.gridCells.owned };
     const newAll   = { ...st.gridCells.allTeams };
@@ -521,36 +588,45 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
       companyCompletedWorks,
     };
 
-    useGameStore.setState({
-      gridCells: { owned: newOwned, allTeams: newAll },
-      licenseUnits: { ...st.licenseUnits, current: Object.values(newOwned)[0] || null },
-      research: {
-        ...st.research,
-        progressByLU: {
-          ...st.research.progressByLU,
-          [exchangeCompanyRef]: companyProgress,
+    const commitExchange = () => {
+      useGameStore.setState(current => ({
+        gridCells: player.sessionId ? current.gridCells : { owned: newOwned, allTeams: newAll },
+        licenseUnits: { ...current.licenseUnits,
+          current: Object.values(player.sessionId ? current.gridCells.owned : newOwned)[0] || null },
+        research: {
+          ...current.research,
+          progressByLU: {
+            ...current.research.progressByLU,
+            [exchangeCompanyRef]: companyProgress,
+          },
         },
-      },
-      ...cellScenariosUpdate,
-    });
+        ...(!player.sessionId ? cellScenariosUpdate : {}),
+      }));
+      if (activeLU?.cellRef === exchangeMyRef) setActiveLU(null);
+      setSelectedLUs(p => p.filter(id => id !== exchangeMyRef));
+      setExchangeMyRef(null);
+      setExchangeCompanyRef(null);
+      setShowCompanyExchangeModal(false);
+      goToNextYear();
+      setTimeout(() => setShowYearResultsModal(true), 200);
+    };
 
-    if (activeLU?.cellRef === exchangeMyRef) setActiveLU(null);
-    setSelectedLUs(p => p.filter(id => id !== exchangeMyRef));
-
-    if (isOnline && socket?.connected) {
-      socket.emit('cell:company_exchange', {
+    if (player.sessionId) {
+      socket.timeout(10000).emit('cell:company_exchange', {
         releaseRef: exchangeMyRef,
         acquireRef: exchangeCompanyRef,
         scenario: companyScenario,
         completedWorks: companyCompletedWorks,
+      }, (error, response) => {
+        if (error || !response?.ok) {
+          setExchangeError(response?.error || 'Обмен не выполнен. Проверьте соединение и повторите попытку.');
+          return;
+        }
+        commitExchange();
       });
+    } else {
+      commitExchange();
     }
-
-    setExchangeMyRef(null);
-    setExchangeCompanyRef(null);
-    setShowCompanyExchangeModal(false);
-    goToNextYear();
-    setTimeout(() => setShowYearResultsModal(true), 200);
   };
 
   const toggleRefusalRef = (cellRef) => {
@@ -607,7 +683,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
     const usedByOther = Object.entries(research.progressByLU).some(
       ([id, p]) => id !== luId && !selectedLUs.includes(id) && p.columnsByYear?.[globalYear] === colId
     );
-    if (usedByOther) return { ok: false, reason: `Столбец уже используется другим участком в ${globalYear} году` };
+    if (usedByOther && chosenThisYear !== colId) return { ok: false, reason: `Столбец уже используется другим участком в ${globalYear} году` };
 
     // Ограничения для лет 6–8: из группы A (5ГС/6ГС/7МЗС) — макс 2 в году, из группы B (ППД/МУН) — макс 1 за всю игру
     if (DRILLING_GROUP_A.includes(colId) || DRILLING_GROUP_B.includes(colId)) {
@@ -640,39 +716,52 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   const isLUDone = useCallback((luId) => {
     return isResearchDoneForYear(getProgress(luId), globalYear);
   }, [getProgress, globalYear]);
+  const selectionHasPurchases = hasResearchPurchasesForSelection(research, globalYear, selectedLUs);
 
 
-  const resetSelection = () => { setSelectedLUs([]); setSelectedCol(null); setActiveLU(null); setSessionCount(0); };
+  const resetSelection = () => updateSelectionDraft(() => ({
+    selectedLUs: [], selectedCol: null, activeLURef: null,
+  }));
 
   const toggleLU = (lu) => {
+    if (confirmPending || selectionHasPurchases) return;
     const already = selectedLUs.includes(lu.cellRef);
     if (!already && selectedCol) return;
     if (!already && isLUDone(lu.cellRef)) return;
-    setActiveLU(lu);
-    setSelectedLUs(prev => {
-      if (already) {
-        const next = prev.filter(id => id !== lu.cellRef);
-        if (next.length === 0) { setSelectedCol(null); setActiveLU(null); }
-        return next;
-      }
-      return [...prev, lu.cellRef];
+    updateSelectionDraft(current => {
+      const next = already
+        ? current.selectedLUs.filter(id => id !== lu.cellRef)
+        : [...current.selectedLUs, lu.cellRef];
+      return {
+        ...current,
+        selectedLUs: next,
+        selectedCol: next.length ? current.selectedCol : null,
+        activeLURef: next.includes(lu.cellRef) ? lu.cellRef : next[0] ?? null,
+      };
     });
   };
 
   const handleColClick = (mob) => {
+    if (confirmPending || selectionHasPurchases) return;
     if (selectedLUs.length === 0) return;
     if (!isColActiveThisYear(mob.id, globalYear)) return;
 
     const valid = selectedLUs.filter(luId => colStatus(mob.id, luId).ok);
     if (valid.length === 0) return;
 
-    setSelectedLUs(valid);
-    setSelectedCol(prev => prev === mob.id ? null : mob.id);
+    updateSelectionDraft(current => ({
+      ...current,
+      selectedLUs: valid,
+      selectedCol: current.selectedCol === mob.id ? null : mob.id,
+      activeLURef: valid.includes(current.activeLURef) ? current.activeLURef : valid[0] ?? null,
+    }));
   };
 
 
   const openPurchaseModal = (work, mob) => {
+    if (confirmPending) return;
     if (!isColActiveThisYear(mob.id, globalYear)) return;
+    setPurchaseError('');
 
     if (selectedLUs.length > 0 && selectedCol === mob.id) {
       const cellKey = `${work.id}-${mob.id}`;
@@ -700,116 +789,118 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   };
 
   const confirmPurchase = () => {
-    if (!purchaseModal) return;
-    const { work, mob, cellKey, multi } = purchaseModal;
+    if (!purchaseModal || purchasePendingRef.current) return;
+    const { work, mob, cellKey, total } = purchaseModal;
+    if (player.budget < total) return;
+    const breakdown = purchaseModal.multi
+      ? purchaseModal.breakdown
+      : [{ luId: purchaseModal.luId, needsMob: purchaseModal.needsMob, cost: total }];
+    const purchases = breakdown.map(({ luId, needsMob, cost }) => ({
+      luId, workId: work.id, workName: work.name, mobId: mob.id, mobName: mob.name,
+      needsMob, cost, year: globalYear,
+    }));
 
-    if (multi) {
-      const { breakdown, total, toBuy } = purchaseModal;
-      if (player.budget < total) return;
-
-      const purchases = breakdown.map(({ luId, needsMob, cost }) => ({
-        luId,
-        workId: work.id,
-        workName: work.name,
-        mobId: mob.id,
-        mobName: mob.name,
-        needsMob,
-        cost,
-        year: globalYear,
-      }));
-
-      if (isOnline) {
-        socket?.emit('research:purchase', { purchases, totalCost: total }, (res) => {
-          if (!res?.ok) {
-            showAlert?.('Ошибка', res?.error || 'Не удалось списать бюджет');
-            return;
-          }
-          breakdown.forEach(({ luId }) =>
-            persistResearchProgress(luId, useGameStore.getState().research.progressByLU[luId]));
+    const applyPurchase = (serverBudget) => {
+      useGameStore.setState(st => {
+        const progressByLU = { ...st.research.progressByLU };
+        breakdown.forEach(({ luId, needsMob, cost }) => {
+          const progress = progressByLU[luId] || defaultProgress();
+          if (progress.purchasedCells?.[cellKey]) return;
+          const rate = work.successRates[mob.id] || 0;
+          const newRate = Math.min((progress.successRates?.[mob.id] || 0) + rate, 95);
+          const researchWork = makeResearchWork(work, mob, cellKey, cost, needsMob, rate);
+          progressByLU[luId] = mergePurchase(progress, mob, cellKey, researchWork, newRate, needsMob);
         });
-      }
-
-      const updProg = { ...research.progressByLU };
-      breakdown.forEach(({ luId, needsMob, cost }) => {
-        const p = updProg[luId] || defaultProgress();
-        const rate = work.successRates[mob.id] || 0;
-        const newRate = Math.min((p.successRates?.[mob.id] || 0) + rate, 95);
-        const rw = makeResearchWork(work, mob, cellKey, cost, needsMob, rate);
-        updProg[luId] = mergePurchase(p, mob, cellKey, rw, newRate, needsMob);
+        return {
+          player: { ...st.player, budget: serverBudget ?? st.player.budget - total },
+          research: { ...st.research, progressByLU },
+        };
       });
-
-      if (isOnline) {
-        useGameStore.setState(st => ({ research: { ...st.research, progressByLU: updProg } }));
-      } else {
-        useGameStore.setState(st => ({
-          player: { ...st.player, budget: st.player.budget - total },
-          research: { ...st.research, progressByLU: updProg }
-        }));
-      }
-
-      setSessionCount(c => c + breakdown.length);
       setPurchaseModal(null);
+    };
+
+    if (!player.sessionId) {
+      applyPurchase(null);
+      return;
+    }
+    if (!socket?.connected) {
+      setPurchaseError('Дождитесь подключения к серверу и повторите покупку.');
       return;
     }
 
-    const { luId, needsMob, total } = purchaseModal;
-    if (player.budget < total) return;
+    setPurchaseError('');
+    purchasePendingRef.current = true;
+    setPurchasePending(true);
+    socket.timeout(10000).emit('research:purchase', { purchases, totalCost: total }, (error, response) => {
+      purchasePendingRef.current = false;
+      setPurchasePending(false);
+      if (error || !response?.ok) {
+        setPurchaseError(error ? 'Не удалось подтвердить покупку. Повторите попытку.' : response?.error || 'Не удалось списать бюджет');
+        return;
+      }
+      applyPurchase(response.newBudget);
+      breakdown.forEach(({ luId }) =>
+        persistResearchProgress(luId, useGameStore.getState().research.progressByLU[luId]));
+    });
+  };
 
-    if (isOnline) {
-      socket?.emit('research:purchase', {
-        purchases: [{
-          luId,
-          workId: work.id,
-          workName: work.name,
-          mobId: mob.id,
-          mobName: mob.name,
-          needsMob,
-          cost: total,
-          year: globalYear,
-        }],
-        totalCost: total,
-      }, (res) => {
-        if (!res?.ok) {
-          showAlert?.('Ошибка', res?.error || 'Не удалось списать бюджет');
-          } else {
-            persistResearchProgress(luId, useGameStore.getState().research.progressByLU[luId]);
-        }
-      });
-    }
-
-    const p = getProgress(luId);
-    const rate = work.successRates[mob.id] || 0;
-    const newRate = Math.min((p.successRates?.[mob.id] || 0) + rate, 95);
-    const rw = makeResearchWork(work, mob, cellKey, total, needsMob, rate);
+  const confirmResearchForLUs = (luIds, columnByLU) => {
+    if (confirmPending) return;
+    if (!luIds.length || luIds.some(luId => !columnByLU[luId]
+      || !(getProgress(luId).purchasedWorksByYear?.[globalYear] || []).length)) return;
+    setConfirmError('');
     const updProg = { ...useGameStore.getState().research.progressByLU };
-    updProg[luId] = mergePurchase(p, mob, cellKey, rw, newRate, needsMob);
-
-    if (isOnline) {
-      useGameStore.setState(st => ({ research: { ...st.research, progressByLU: updProg } }));
-    } else {
-      useGameStore.setState(st => ({
-        player: { ...st.player, budget: st.player.budget - total },
-        research: { ...st.research, progressByLU: updProg }
-      }));
+    luIds.forEach(luId => {
+      const p = updProg[luId] || defaultProgress();
+      updProg[luId] = {
+        ...p,
+        columnsByYear: { ...(p.columnsByYear || {}), [globalYear]: columnByLU[luId] },
+        completedYears: [...new Set([...(p.completedYears || []), globalYear])],
+      };
+    });
+    const finish = () => {
+      useGameStore.setState(st => {
+        const progressByLU = { ...st.research.progressByLU };
+        luIds.forEach(luId => {
+          const current = progressByLU[luId] || defaultProgress();
+          progressByLU[luId] = {
+            ...current,
+            columnsByYear: { ...(current.columnsByYear || {}), [globalYear]: columnByLU[luId] },
+            completedYears: [...new Set([...(current.completedYears || []), globalYear])],
+          };
+        });
+        return { research: { ...st.research, progressByLU } };
+      });
+      resetSelection();
+    };
+    if (!player.sessionId) { finish(); return; }
+    if (!getSocket()?.connected) {
+      setConfirmError('Нет связи с сервером. Выбор сохранён, подтвердите его после подключения.');
+      return;
     }
-
-    setSessionCount(c => c + 1);
-    setPurchaseModal(null);
+    setConfirmPending(true);
+    Promise.all(luIds.map(luId => persistResearchProgress(luId, updProg[luId])))
+      .then(responses => {
+        if (responses.some(response => !response?.ok)) {
+          setConfirmError('Не удалось подтвердить НИРы на сервере. Выбор сохранён, повторите попытку.');
+          return;
+        }
+        finish();
+      })
+      .catch(() => setConfirmError('Не удалось подтвердить НИРы на сервере. Выбор сохранён, повторите попытку.'))
+      .finally(() => setConfirmPending(false));
   };
 
   const confirmSession = () => {
-    if (!selectedCol || selectedLUs.length === 0) { resetSelection(); return; }
-    const updProg = { ...research.progressByLU };
-    selectedLUs.forEach(luId => {
-      const p = updProg[luId] || defaultProgress();
-      updProg[luId] = { ...p, columnsByYear: { ...(p.columnsByYear || {}), [globalYear]: selectedCol } };
-    });
-    useGameStore.setState({ research: { ...research, progressByLU: updProg } });
-    selectedLUs.forEach(luId => persistResearchProgress(luId, updProg[luId]));
-    resetSelection();
+    if (!selectedCol || selectedLUs.length === 0) {
+      if (!selectionHasPurchases) resetSelection();
+      return;
+    }
+    confirmResearchForLUs(selectedLUs, Object.fromEntries(selectedLUs.map(luId => [luId, selectedCol])));
   };
 
   const skipResearch = () => {
+    if (confirmPending || selectionHasPurchases) return;
     if (selectedLUs.length === 0) return;
     const skippable = selectedLUs.filter(luId =>
       (getProgress(luId).purchasedWorksByYear?.[globalYear] || []).length === 0
@@ -917,7 +1008,21 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
 
   const activeProg = activeLU ? getProgress(activeLU.cellRef) : null;
   const multiMode = selectedLUs.length > 0;
-  const canSkipAny = selectedLUs.some(luId => (getProgress(luId).purchasedWorksByYear?.[globalYear] || []).length === 0);
+  const selectedPurchaseCount = selectedLUs.reduce(
+    (count, luId) => count + (getProgress(luId).purchasedWorksByYear?.[globalYear] || []).length, 0
+  );
+  const canConfirmSession = !!selectedCol && selectedPurchaseCount > 0 && selectedLUs.every(
+    luId => (getProgress(luId).purchasedWorksByYear?.[globalYear] || []).length > 0
+  );
+  const canSkipAny = !selectionHasPurchases && selectedLUs.some(luId =>
+    (getProgress(luId).purchasedWorksByYear?.[globalYear] || []).length === 0);
+  const previouslyPurchasedLUs = ownedLUs.filter(lu => {
+    const progress = getProgress(lu.cellRef);
+    return !isLUDone(lu.cellRef)
+      && (progress.purchasedWorksByYear?.[globalYear] || []).length > 0
+      && !!progress.columnsByYear?.[globalYear]
+      && !selectedLUs.includes(lu.cellRef);
+  });
 
   const allLUsDoneThisYear = useMemo(() => {
     if (ownedLUs.length === 0) return false;
@@ -1008,6 +1113,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
                     key={lu.cellRef}
                     onClick={() => !done && toggleLU(lu)}
                     className={`${styles.luCard} ${inGroup ? styles.luCardActive : ''} ${done && !inGroup ? styles.luCardDone : ''}`}
+                    title={inGroup && selectionHasPurchases ? 'После покупки НИР выбор фиксируется. Подтвердите НИРы, чтобы завершить.' : undefined}
                   >
                     <div className={styles.luCardName}>{inGroup && '✓ '}{lu.name}</div>
                     {done && (
@@ -1036,9 +1142,9 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
 
             {multiMode && (
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 8, alignItems: 'center' }}>
-                {sessionCount > 0 && (
-                  <button onClick={confirmSession} style={{ padding: '8px 18px', background: 'linear-gradient(135deg,#2fa394,#1a7a6e)', color: '#fff', border: 'none', borderRadius: 8, fontWeight: 800, cursor: 'pointer', fontSize: '0.9rem' }}>
-                    ✓ Подтвердить НИРы ({sessionCount}) — завершить
+                {canConfirmSession && (
+                  <button onClick={confirmSession} disabled={confirmPending} style={{ padding: '8px 18px', background: 'linear-gradient(135deg,#2fa394,#1a7a6e)', color: '#fff', border: 'none', borderRadius: 8, fontWeight: 800, cursor: confirmPending ? 'wait' : 'pointer', fontSize: '0.9rem' }}>
+                    {confirmPending ? 'Подтверждаем...' : `✓ Подтвердить НИРы (${selectedPurchaseCount}) — завершить`}
                   </button>
                 )}
                 {canSkipAny && (
@@ -1046,6 +1152,26 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
                     Отказаться от исследований
                   </button>
                 )}
+                {confirmError && <span role="alert" style={{ color: '#c62828', fontWeight: 600 }}>{confirmError}</span>}
+                {selectionHasPurchases && !confirmError && <span style={{ color: '#47606b', fontSize: '0.85rem' }}>Выбор НИР зафиксирован после покупки. Завершите его подтверждением.</span>}
+              </div>
+            )}
+
+            {!multiMode && previouslyPurchasedLUs.length > 0 && (
+              <div style={{ marginBottom: 8 }}>
+                <button
+                  onClick={() => confirmResearchForLUs(
+                    previouslyPurchasedLUs.map(lu => lu.cellRef),
+                    Object.fromEntries(previouslyPurchasedLUs.map(lu => [
+                      lu.cellRef, getProgress(lu.cellRef).columnsByYear[globalYear],
+                    ]))
+                  )}
+                  disabled={confirmPending}
+                  style={{ padding: '8px 18px', background: 'linear-gradient(135deg,#2fa394,#1a7a6e)', color: '#fff', border: 'none', borderRadius: 8, fontWeight: 800, cursor: confirmPending ? 'wait' : 'pointer', fontSize: '0.9rem' }}
+                >
+                  {confirmPending ? 'Подтверждаем...' : `✓ Подтвердить уже купленные НИРы (${previouslyPurchasedLUs.length} уч.)`}
+                </button>
+                {confirmError && <span role="alert" style={{ marginLeft: 10, color: '#c62828', fontWeight: 600 }}>{confirmError}</span>}
               </div>
             )}
 
@@ -1128,7 +1254,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
           <span className={styles.yearValue}>{globalYear}</span>
           <span style={{ color: '#fff', fontSize: '0.85rem', marginLeft: 8, opacity: .85 }}>{iterLabel(globalYear)}</span>
         </div>
-        <button
+        {!player.sessionId && <button
           onClick={() => setShowYearConfirm(true)}
           disabled={inRefusal || timeRemaining <= 0 || globalYear >= 10}
           className={styles.skipYearBtn}
@@ -1141,7 +1267,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
           }}
         >
           Завершить год
-        </button>
+        </button>}
       </div>
 
       <div className={styles.groupLegend}>
@@ -1201,7 +1327,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
                     || (blockedForActive && !multiMode)
                     || (noneValid && multiMode);
 
-                  const clickable = multiMode && active && !noneValid && !hasDep && !takenByOther;
+                  const clickable = multiMode && !selectionHasPurchases && active && !noneValid && !hasDep && !takenByOther;
 
                   let hClass = `${styles[cls] || ''}`;
                   if (!active) {
@@ -1225,7 +1351,8 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
                         opacity: !active ? 0.4 : fullyDisabled ? 0.45 : 1,
                       }}
                       title={
-                        !active ? `Доступен в годы: ${mob.years?.join(', ') || '—'}`
+                        selectionHasPurchases ? 'После покупки НИР выбор фиксируется. Подтвердите НИРы, чтобы завершить.'
+                          : !active ? `Доступен в годы: ${mob.years?.join(', ') || '—'}`
                           : isSelected ? 'Выбран — повторный клик снимает'
                             : hasDep ? `Требует: ${MOBILIZATION_WORKS.find(w => w.id === mob.dependency)?.name}`
                               // : takenByOther ? `Занят другим участком в ${globalYear} году`
@@ -1468,9 +1595,10 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
               <span style={{ fontWeight: 700, fontSize: '1.1rem', color: player.budget < purchaseModal.total ? '#c62828' : '#2e7d32' }}>{purchaseModal.total} млн руб.</span>
             </div>
             <div className={styles.modalActions}>
-              <button className={styles.purchaseModalBtn} onClick={confirmPurchase} disabled={player.budget < purchaseModal.total}>Купить</button>
-              <button className={styles.cancelModalBtn} onClick={() => setPurchaseModal(null)}>Отмена</button>
+              <button className={styles.purchaseModalBtn} onClick={confirmPurchase} disabled={purchasePending || player.budget < purchaseModal.total}>{purchasePending ? 'Подтверждаем...' : 'Купить'}</button>
+              <button className={styles.cancelModalBtn} onClick={() => setPurchaseModal(null)} disabled={purchasePending}>Отмена</button>
             </div>
+            {purchaseError && <p role="alert" style={{ margin: '12px 0 0', color: '#c62828' }}>{purchaseError}</p>}
           </div>
         </div>
       )}
@@ -1506,6 +1634,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
                   })}
                 </div>
               </div>
+              {yearReadyError && <p role="alert" style={{ color: '#c62828', textAlign: 'center' }}>{yearReadyError}</p>}
               <div className={styles.modalActions} style={{ marginTop: 16 }}>
                 <button className={styles.purchaseModalBtn} onClick={confirmNextYear}>{globalYear >= 10 ? 'Завершить игру' : `Перейти на год ${globalYear + 1}`}</button>
               </div>
@@ -1514,19 +1643,19 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
         );
       })()}
 
-      {waiting && (
+      {(waiting || savedWaiting) && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.82)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4000 }}>
           <div style={{ background: '#fff', borderRadius: 16, padding: '2.5rem', maxWidth: 480, width: '90%', boxShadow: '0 10px 50px rgba(0,0,0,0.4)', textAlign: 'center' }}>
             <div style={{ fontSize: '3rem', marginBottom: '1rem' }}>⏳</div>
             <h3 style={{ color: '#2e7d32', marginBottom: '0.5rem', fontSize: '1.4rem' }}>Ожидание перехода к году {globalYear + 1}</h3>
             <p style={{ color: '#666', marginBottom: '1.5rem' }}>Ждём пока все команды завершат год {globalYear}</p>
             <div style={{ background: '#f0f0f0', borderRadius: 8, height: 12, marginBottom: '1rem', overflow: 'hidden' }}>
-              <div style={{ width: `${(readyCount / Math.max(totalCount, 1)) * 100}%`, height: '100%', background: '#2fa394', borderRadius: 8, transition: 'width 0.4s ease' }} />
+              <div style={{ width: `${(waitingReadyCount / Math.max(waitingTotalCount, 1)) * 100}%`, height: '100%', background: '#2fa394', borderRadius: 8, transition: 'width 0.4s ease' }} />
             </div>
-            <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#333', marginBottom: '1rem' }}>{readyCount} / {totalCount} команд готовы</div>
-            {readyTeamIds.length > 0 && (
+            <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#333', marginBottom: '1rem' }}>{waitingReadyCount} / {waitingTotalCount} команд готовы</div>
+            {waitingReadyTeams.length > 0 && (
               <div style={{ textAlign: 'left', background: '#f8f9fa', borderRadius: 8, padding: '0.75rem 1rem' }}>
-                {readyTeamIds.map((id, i) => <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0', fontSize: '0.9rem', color: '#444' }}><span style={{ color: '#2fa394', fontWeight: 700 }}>✓</span> {id}</div>)}
+                {waitingReadyTeams.map((id, i) => <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0', fontSize: '0.9rem', color: '#444' }}><span style={{ color: '#2fa394', fontWeight: 700 }}>✓</span> {id}</div>)}
               </div>
             )}
             <p style={{ marginTop: '1rem', fontSize: '0.8rem', color: '#aaa' }}>Переход произойдёт автоматически когда все будут готовы</p>
@@ -1686,6 +1815,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
               />
             </div>
 
+            {exchangeError && <p role="alert" style={{ color: '#c62828', textAlign: 'center' }}>{exchangeError}</p>}
             <div className={styles.modalActions}>
               <button
                 className={styles.purchaseModalBtn}

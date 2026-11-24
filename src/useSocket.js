@@ -12,7 +12,10 @@
 import { useEffect, useRef } from 'react';
 import useGameStore from '../store/gameStore';
 import { connectSocket, disconnectSocket, getSocket } from './apiHelpers';
-import { normalizeResearchConfig } from './Research/researchData';
+import { normalizeResearchConfig, restoreConfirmedResearchYears } from './Research/researchData';
+import { resolveLicenseUnits } from './RegionMap/luCards';
+import { restoreSavedTeamState, restoreLiveTeamState, restoreFieldWorkRows, restoreStageProgress } from './teamSnapshotRestore';
+import { applyTeamChanges, diffTeamState } from './teamStatePatch';
 
 // Пустой прогресс ЛУ для восстановления из БД.
 const emptyLUProgress = () => ({
@@ -22,9 +25,11 @@ const emptyLUProgress = () => ({
   totalSpent: 0, spentByYear: {},
   successRates: {}, successRatesByYear: {},
   skippedYears: [], completedColumns: [],
+  completedYears: [],
 });
 
 const teamSnapshot = st => ({
+  year: st.globalTimer.currentYear,
   game: { status: st.game.status, currentScreen: st.game.currentScreen, currentLUProgress: st.game.currentLUProgress },
   licenseUnits: st.licenseUnits,
   research: st.research,
@@ -39,36 +44,76 @@ const teamSnapshot = st => ({
 
 export default function useSocket() {
   const player       = useGameStore(s => s.player);
-  const { token, sessionId } = player;
+  const { token, sessionId, teamId } = player;
   const connectedRef = useRef(false);
 
   useEffect(() => {
-    if (!token || !sessionId) return;
+    if (!token || !sessionId || !teamId) return;
 
     // Не создаём второе соединение если уже есть живое
     if (connectedRef.current) return;
     connectedRef.current = true;
     let snapshotReady = false;
     let snapshotRevision = 0;
-    let snapshotSaveFailed = false;
+    const pendingKey = `team-state-pending:${sessionId}:${teamId}`;
+    let pendingChanges = [];
+    try {
+      const stored = JSON.parse(localStorage.getItem(pendingKey) || '[]');
+      if (Array.isArray(stored)) pendingChanges = stored;
+    } catch { /* An invalid local queue cannot be replayed. */ }
+    let snapshotSaving = false;
+    let knownLuCardIds = null;
+    let earlyTeamState = null;
     let retrySnapshotTimer = null;
+    let retryReadyTimer = null;
+    let disconnectNoticeTimer = null;
+    let syncFallbackTimer = null;
+    let hasSynchronized = false;
+    let applyingFullState = false;
+    let disposed = false;
+    const RECONNECT_NOTICE_DELAY_MS = 8000;
 
-    const persistSnapshot = state => {
-      if (!activeSocket.connected || !snapshotReady) return;
-      const revision = ++snapshotRevision;
-      activeSocket.timeout(5000).emit('state:save', { revision, state }, (error, response) => {
+    const clearConnectionTimers = () => {
+      if (disconnectNoticeTimer) clearTimeout(disconnectNoticeTimer);
+      if (syncFallbackTimer) clearTimeout(syncFallbackTimer);
+      disconnectNoticeTimer = null;
+      syncFallbackTimer = null;
+    };
+
+    useGameStore.setState({ connectionStatus: 'syncing' });
+
+    const persistPending = () => {
+      if (pendingChanges.length) localStorage.setItem(pendingKey, JSON.stringify(pendingChanges));
+      else localStorage.removeItem(pendingKey);
+    };
+    const scheduleRetry = () => {
+      if (disposed || retrySnapshotTimer) return;
+      retrySnapshotTimer = setTimeout(() => {
+        retrySnapshotTimer = null;
+        flushChanges();
+      }, 2000);
+    };
+    const flushChanges = () => {
+      if (!activeSocket.connected || !snapshotReady || snapshotSaving || !pendingChanges.length) return;
+      const changes = pendingChanges.slice(0, 200);
+      snapshotSaving = true;
+      activeSocket.timeout(5000).emit('state:save', { changes }, (error, response) => {
+        if (disposed) return;
+        snapshotSaving = false;
         if (error || !response?.ok) {
-          snapshotSaveFailed = true;
-          if (activeSocket.connected && snapshotReady && !retrySnapshotTimer) {
-            retrySnapshotTimer = setTimeout(() => {
-              retrySnapshotTimer = null;
-              persistSnapshot(teamSnapshot(useGameStore.getState()));
-            }, 2000);
-          }
-        } else if (revision === snapshotRevision) {
-          snapshotSaveFailed = false;
+          scheduleRetry();
+          return;
         }
+        pendingChanges.splice(0, changes.length);
+        persistPending();
+        flushChanges();
       });
+    };
+    const queueChanges = changes => {
+      if (!changes.length) return;
+      pendingChanges.push(...changes);
+      persistPending();
+      flushChanges();
     };
 
     const activeSocket = connectSocket(token, sessionId, {
@@ -136,6 +181,23 @@ export default function useSocket() {
           showRegionMapBanner: fromRefusalYear,
           yearEndToast: true,
         });
+      },
+
+      onYearReadyStatus: ({ year, readyCount, totalCount, readyTeams, teams }) => {
+        const state = useGameStore.getState();
+        if (Number(year) !== Number(state.game.currentYear)) return;
+        if (state.game.currentScreen !== 'results' && state.results.yearEnd?.step !== 'waiting') return;
+        state.setResultsYearEnd({
+          readyCount,
+          totalCount,
+          readyTeamIds: readyTeams || [],
+          teams: teams || [],
+          ...(readyTeams?.includes(state.player.teamId) ? { step: 'waiting' } : {}),
+        });
+      },
+
+      onRefusalRequired: () => {
+        useGameStore.setState({ navigateToRefusal: true });
       },
 
       // ── Карта ────────────────────────────────────────────────────────────
@@ -220,28 +282,61 @@ export default function useSocket() {
         useGameStore.setState({ cellScenarios: scenarios ?? {} });
       },
 
-      onFullState: ({ timer, cells, auctions, budget, researchRows, eventsRows, fieldWorkRows, resultRows, purchaseRows, scenarios, savedState, snapshotRevision: serverRevision }) => {
-        if (!activeSocket.connected || useGameStore.getState().connectionStatus === 'kicked') return;
-        snapshotReady = false;
-        const current = useGameStore.getState();
-        const needsRestore = Object.keys(current.research.progressByLU || {}).length === 0
-          && Object.keys(current.fieldWork.selectionsByLU || {}).length === 0
-          && Object.keys(current.events.linesByLU || {}).length === 0;
-        if (savedState && needsRestore) {
-          useGameStore.setState(st => ({
-            research: savedState.research || st.research,
-            events: savedState.events || st.events,
-            fieldWork: savedState.fieldWork || st.fieldWork,
-            results: savedState.results || st.results,
-            statistics: savedState.statistics || st.statistics,
-            licenseUnits: savedState.licenseUnits || st.licenseUnits,
-            cellScenarios: savedState.cellScenarios || st.cellScenarios,
-            cellScenariosProcessedYear: savedState.cellScenariosProcessedYear ?? st.cellScenariosProcessedYear,
-            auctions: { ...st.auctions, completed: savedState.completedAuctions || st.auctions.completed },
-            game: { ...st.game, ...savedState.game },
-          }));
+      onTeamState: ({ state, revision }) => {
+        if (!state || Number(revision) <= snapshotRevision) return;
+        if (!hasSynchronized) {
+          if (!earlyTeamState || Number(revision) > Number(earlyTeamState.revision)) {
+            earlyTeamState = { state, revision };
+          }
+          return;
         }
-        if (scenarios) useGameStore.setState(st => ({ cellScenarios: { ...st.cellScenarios, ...scenarios } }));
+        snapshotRevision = Number(revision);
+        applyingFullState = true;
+        const merged = applyTeamChanges(state, pendingChanges);
+        useGameStore.setState(current => {
+          const restored = restoreLiveTeamState(current, merged, current.globalTimer.currentYear);
+          if (!restored) return current;
+          if (knownLuCardIds?.length) {
+            restored.licenseUnits = { ...restored.licenseUnits,
+              owned: resolveLicenseUnits(current.player.sessionConfig?.luCards)
+                .filter(card => knownLuCardIds.includes(card.id)) };
+          }
+          return restored;
+        });
+        applyingFullState = false;
+      },
+
+      onTeamRefresh: () => {
+        if (activeSocket.connected) activeSocket.emit('request_full_state');
+      },
+
+      onTeamLuPurchase: ({ luId }) => {
+        if (!luId) return;
+        knownLuCardIds = [...new Set([...(knownLuCardIds || []), luId])];
+        useGameStore.setState(st => ({ licenseUnits: { ...st.licenseUnits,
+          owned: resolveLicenseUnits(st.player.sessionConfig?.luCards)
+            .filter(card => knownLuCardIds.includes(card.id)) } }));
+      },
+
+      onFullState: ({ timer, cells, auctions, budget, researchRows, eventsRows, eventAnswerRows, fieldWorkRows, resultRows, purchaseRows, luCardIds, scenarios, savedState, snapshotRevision: serverRevision }) => {
+        if (!activeSocket.connected || useGameStore.getState().connectionStatus === 'kicked') return;
+        if (hasSynchronized && Number(serverRevision) < snapshotRevision) return;
+        let recoveryBaseline = savedState || {};
+        if (Array.isArray(luCardIds)) knownLuCardIds = [...new Set([...(knownLuCardIds || []), ...luCardIds])];
+        applyingFullState = true;
+        snapshotReady = false;
+        if (savedState) {
+          useGameStore.setState(st => {
+            const currentYear = timer?.currentYear ?? st.globalTimer.currentYear;
+            if (hasSynchronized && savedState.year != null
+                && Number(savedState.year) < Number(currentYear)) return st;
+            if (hasSynchronized && Number(st.game.currentYear) === Number(currentYear)) {
+              return restoreLiveTeamState(st, savedState, currentYear) || st;
+            }
+            return restoreSavedTeamState(st, savedState, currentYear);
+          });
+        }
+        if (scenarios) useGameStore.setState({ cellScenarios: scenarios });
         useGameStore.setState(st => {
           const newTimer = timer ? {
             ...st.globalTimer,
@@ -262,6 +357,8 @@ export default function useSocket() {
               owned[ref] = { ...cell, cellRef: ref, id: ref, name: `Участок ${ref}` };
             }
           });
+          const currentLU = owned[st.licenseUnits.current?.cellRef]
+            || Object.values(owned)[0] || null;
 
           const activeAuctions = {};
           (auctions || []).forEach(a => {
@@ -280,7 +377,7 @@ export default function useSocket() {
                   purchasedWorks: [], purchasedWorksByYear: {},
                   mobilizedColumns: [], mobilizedColumnsByYear: {}, columnsByYear: {},
                   totalSpent: 0, successRates: {}, successRatesByYear: {},
-                  skippedYears: [], completedColumns: [],
+                  skippedYears: [], completedYears: [], completedColumns: [],
                   purchasedCells: {}, purchasedCellsByYear: {},
                 };
               }
@@ -297,23 +394,48 @@ export default function useSocket() {
                 prog.columnsByYear[row.year] = row.column_id;
               }
               if (row.skipped) prog.skippedYears.push(row.year);
+              if (row.completed) prog.completedYears.push(row.year);
             }
             restoredResearch = { ...st.research, progressByLU };
-          } else if ((purchaseRows || []).length > 0 && Object.keys(st.research.progressByLU || {}).length === 0) {
+          } else if ((purchaseRows || []).length > 0) {
             // Покупки НИР пишутся в research_purchases — собираем прогресс из них.
             // Ключ ячейки таблицы тот же, что при покупке: `${workId}-${mobId}`.
             const works  = normalizeResearchConfig(st.player.sessionConfig?.researchConfig);
             const byId   = Object.fromEntries(works.map(w => [w.id, w]));
-            const progressByLU = {};
+            const progressByLU = { ...(st.research.progressByLU || {}) };
+            const copied = new Set();
 
             for (const row of purchaseRows) {
               const luId = row.lu_id;
               if (!progressByLU[luId]) progressByLU[luId] = emptyLUProgress();
+              else if (!copied.has(luId)) {
+                const p = progressByLU[luId];
+                progressByLU[luId] = {
+                  ...p,
+                  purchasedWorks: [...(p.purchasedWorks || [])],
+                  purchasedWorksByYear: { ...(p.purchasedWorksByYear || {}) },
+                  purchasedCells: { ...(p.purchasedCells || {}) },
+                  purchasedCellsByYear: { ...(p.purchasedCellsByYear || {}) },
+                  totalSpent: Number(p.totalSpent) || 0,
+                  spentByYear: { ...(p.spentByYear || {}) },
+                  successRates: { ...(p.successRates || {}) },
+                  successRatesByYear: { ...(p.successRatesByYear || {}) },
+                  mobilizedColumns: [...(p.mobilizedColumns || [])],
+                  mobilizedColumnsByYear: { ...(p.mobilizedColumnsByYear || {}) },
+                  columnsByYear: { ...(p.columnsByYear || {}) },
+                  skippedYears: [...(p.skippedYears || [])],
+                  completedYears: [...(p.completedYears || [])],
+                };
+              }
+              copied.add(luId);
               const prog    = progressByLU[luId];
               const cellKey = `${row.work_id}-${row.mob_id}`;
               const rate    = byId[row.work_id]?.successRates?.[row.mob_id] ?? 0;
               const year    = row.year;
-              const cost    = row.cost || 0;
+              const cost    = Number(row.cost) || 0;
+              if (prog.purchasedCellsByYear[year]?.[cellKey]) continue;
+              const alreadyRecorded = (prog.purchasedWorksByYear[year] || []).some(work =>
+                (typeof work === 'string' ? work : work.id) === cellKey);
 
               const rw = {
                 id: cellKey,
@@ -326,16 +448,17 @@ export default function useSocket() {
               };
               const cell = { ...rw, successRate: rate };
 
-              prog.purchasedWorks.push(rw);
-              prog.purchasedWorksByYear[year] = [...(prog.purchasedWorksByYear[year] || []), rw];
+              if (!alreadyRecorded) {
+                prog.purchasedWorks.push(rw);
+                prog.purchasedWorksByYear[year] = [...(prog.purchasedWorksByYear[year] || []), rw];
+                prog.totalSpent += cost;
+                prog.spentByYear[year] = (Number(prog.spentByYear[year]) || 0) + cost;
+                const acc = Math.min((prog.successRates[row.mob_id] || 0) + rate, 95);
+                prog.successRates[row.mob_id] = acc;
+                prog.successRatesByYear[year] = { ...(prog.successRatesByYear[year] || {}), [row.mob_id]: acc };
+              }
               prog.purchasedCells[cellKey] = cell;
               prog.purchasedCellsByYear[year] = { ...(prog.purchasedCellsByYear[year] || {}), [cellKey]: cell };
-              prog.totalSpent += cost;
-              prog.spentByYear[year] = (prog.spentByYear[year] || 0) + cost;
-
-              const acc = Math.min((prog.successRates[row.mob_id] || 0) + rate, 95);
-              prog.successRates[row.mob_id] = acc;
-              prog.successRatesByYear[year] = { ...(prog.successRatesByYear[year] || {}), [row.mob_id]: acc };
 
               if (!prog.mobilizedColumns.includes(row.mob_id)) prog.mobilizedColumns.push(row.mob_id);
               if (!(prog.mobilizedColumnsByYear[year] || []).includes(row.mob_id)) {
@@ -343,64 +466,57 @@ export default function useSocket() {
               }
               prog.columnsByYear[year] = row.mob_id;
             }
-            for (const row of researchRows || []) {
-              const prog = progressByLU[row.lu_id] || (progressByLU[row.lu_id] = emptyLUProgress());
-              if (row.column_id) prog.columnsByYear[row.year] = row.column_id;
-              if (row.skipped && !prog.skippedYears.includes(row.year)) prog.skippedYears.push(row.year);
-            }
             restoredResearch = { ...st.research, progressByLU };
           }
 
-          // Восстановление событий из БД (только если localStorage пуст)
+          restoredResearch = restoreConfirmedResearchYears(restoredResearch, researchRows);
+
+          // Подтверждённые сервером карточки и очки имеют приоритет над локальным снимком.
           let restoredEvents = st.events;
-          if ((eventsRows || []).length > 0 && Object.keys(st.events.lineScores || {}).length === 0) {
-            const lineScores = {};
-            const historyByYear = {};
-            const linesByLU = {};
-            const lineYear = {};   // линия по ЛУ берётся за самый поздний год
+          if ((eventsRows || []).length > 0) {
+            const lineScores = { ...st.events.lineScores };
+            const historyByYear = { ...st.events.historyByYear };
+            const linesByLU = { ...st.events.linesByLU };
+            const skippedLines = { ...st.events.skippedLines };
+            const revealedCards = { ...st.events.revealedCards };
             for (const row of eventsRows) {
-              if (row.score != null) lineScores[row.lu_id] = (lineScores[row.lu_id] || 0) + row.score;
-              if (!historyByYear[row.year]) historyByYear[row.year] = { lineScores: {} };
+              historyByYear[row.year] = { ...(historyByYear[row.year] || {}),
+                lineScores: { ...(historyByYear[row.year]?.lineScores || {}) } };
               historyByYear[row.year].lineScores[row.lu_id] = row.score || 0;
-
+              if (Number(row.year) !== Number(newTimer.currentYear)) continue;
+              lineScores[row.lu_id] = Number(row.score) || 0;
+              if (row.skipped) skippedLines[row.lu_id] = [0];
               const line = row.line_json;
-              if (line && typeof line === 'object' && Object.keys(line).length > 0
-                  && row.year >= (lineYear[row.lu_id] ?? -Infinity)) {
+              if (line && typeof line === 'object' && Object.keys(line).length > 0) {
                 linesByLU[row.lu_id] = line;
-                lineYear[row.lu_id]  = row.year;
+              }
+              if (Array.isArray(row.card_states_json) && row.card_states_json.some(Boolean)) {
+                revealedCards[row.lu_id] = Object.fromEntries(row.card_states_json
+                  .flatMap((card, index) => card ? [[String(index), card]] : []));
+              } else {
+                const answers = (eventAnswerRows || []).filter(answer =>
+                  answer.lu_id === row.lu_id && Number(answer.year) === Number(row.year));
+                if (answers.length) revealedCards[row.lu_id] = Object.fromEntries(answers.map(answer => [
+                  String(answer.card_index), {
+                    revealed: !answer.skipped,
+                    skipped: !!answer.skipped,
+                    correct: !!answer.is_correct,
+                    points: Number(answer.points) || 0,
+                    selectedAnswers: answer.selected_answers_json || [],
+                  },
+                ]));
               }
             }
-            restoredEvents = { ...st.events, lineScores, historyByYear, linesByLU };
+            restoredEvents = { ...st.events, lineScores, historyByYear, linesByLU, skippedLines, revealedCards };
           }
 
-          // Восстановление полевых работ из БД (только если localStorage пуст)
-          let restoredFieldWork = st.fieldWork;
-          if ((fieldWorkRows || []).length > 0 && Object.keys(st.fieldWork.selectionsByLU || {}).length === 0) {
-            const selectionsByLU = {};
-            for (const row of fieldWorkRows) {
-              const luId = row.lu_id;
-              if (!selectionsByLU[luId]) {
-                selectionsByLU[luId] = { selectionsByYear: {}, metaByYear: {}, totalCost: 0 };
-              }
-              const lu = selectionsByLU[luId];
-              const rawSels = (row.selections_raw_json && typeof row.selections_raw_json === 'object')
-                ? row.selections_raw_json
-                : {};
-              lu.selectionsByYear[row.year] = rawSels;
-              lu.metaByYear[row.year] = {
-                avgRank:      row.avg_rank,
-                totalCost:    row.total_cost,
-                qualityScore: row.quality_score,
-              };
-              lu.totalCost += row.total_cost || 0;
-            }
-            restoredFieldWork = { ...st.fieldWork, selectionsByLU };
-          }
+          // Подтверждённые полевые работы из БД дополняют локальный черновик.
+          const restoredFieldWork = restoreFieldWorkRows(st.fieldWork, fieldWorkRows);
 
-          // Восстановление карточек итогов из БД (только если localStorage пуст)
+          // Карточки итогов также читаются из БД после успешного сохранения.
           let restoredResults = st.results;
-          if ((resultRows || []).length > 0 && Object.keys(st.results.cardsByLU || {}).length === 0) {
-            const cardsByLU = {};
+          if ((resultRows || []).length > 0) {
+            const cardsByLU = { ...st.results.cardsByLU };
             for (const row of resultRows) {
               if (row.card_json && typeof row.card_json === 'object') cardsByLU[row.lu_id] = row.card_json;
             }
@@ -411,12 +527,27 @@ export default function useSocket() {
             };
           }
 
+          const baseGame = Number(st.game.currentYear) === Number(newTimer.currentYear)
+            ? st.game : { ...st.game, currentScreen: null, currentLUProgress: {} };
+          const restoredGame = restoreStageProgress(baseGame, newTimer.currentYear,
+            researchRows, eventsRows, fieldWorkRows);
+          const stage = restoredGame.currentLUProgress[currentLU?.cellRef] || {};
+          const inferredScreen = stage.fieldWorkCompleted ? 'results'
+            : stage.eventsCompleted ? 'field_work'
+              : stage.researchCompleted ? 'events' : null;
+
           return {
             globalTimer: newTimer,
-            game:        { ...st.game, currentYear: newTimer.currentYear },
+            game:        { ...restoredGame, currentYear: newTimer.currentYear,
+              currentScreen: restoredGame.currentScreen ?? inferredScreen },
             gridCells:   { owned, allTeams },
             auctions:    { ...st.auctions, active: activeAuctions },
             player:      budget != null ? { ...st.player, budget } : st.player,
+            licenseUnits: { ...st.licenseUnits, current: currentLU,
+              owned: Array.isArray(luCardIds) && luCardIds.length
+                ? resolveLicenseUnits(st.player.sessionConfig?.luCards)
+                  .filter(card => luCardIds.includes(card.id))
+                : st.licenseUnits.owned },
             research:    restoredResearch,
             events:      restoredEvents,
             fieldWork:   restoredFieldWork,
@@ -424,10 +555,39 @@ export default function useSocket() {
             otherTeamsScene: _mergeSceneFromCells(allTeams, myId, st.otherTeamsScene),
           };
         });
+        if (pendingChanges.length) {
+          useGameStore.setState(st => restoreLiveTeamState(st,
+            applyTeamChanges(teamSnapshot(st), pendingChanges), timer?.currentYear ?? st.globalTimer.currentYear) || st);
+        }
+        if (earlyTeamState && Number(earlyTeamState.revision) > Number(serverRevision || 0)) {
+          useGameStore.setState(st => restoreLiveTeamState(st,
+            applyTeamChanges(earlyTeamState.state, pendingChanges), timer?.currentYear ?? st.globalTimer.currentYear) || st);
+          snapshotRevision = Number(earlyTeamState.revision);
+          recoveryBaseline = earlyTeamState.state;
+        }
+        earlyTeamState = null;
         snapshotRevision = Math.max(snapshotRevision, Number(serverRevision) || 0);
         snapshotReady = true;
+        hasSynchronized = true;
+        if (retrySnapshotTimer) {
+          clearTimeout(retrySnapshotTimer);
+          retrySnapshotTimer = null;
+        }
+        clearConnectionTimers();
         useGameStore.setState({ connectionStatus: 'connected' });
-        if (!savedState || snapshotSaveFailed) persistSnapshot(teamSnapshot(useGameStore.getState()));
+        applyingFullState = false;
+        if (retryReadyTimer) clearTimeout(retryReadyTimer);
+        retryReadyTimer = setTimeout(() => {
+          retryReadyTimer = null;
+          const state = useGameStore.getState();
+          if (activeSocket.connected && state.results.yearEnd?.step === 'waiting'
+              && state.results.yearEnd.year === state.globalTimer.currentYear
+              && !state.globalTimer.pendingRefusal) {
+            activeSocket.emit('year:ready', { year: state.globalTimer.currentYear });
+          }
+        }, 200);
+        queueChanges(diffTeamState(recoveryBaseline, teamSnapshot(useGameStore.getState())));
+        flushChanges();
       },
 
       onBudgetUpdated: ({ budget }) => {
@@ -439,7 +599,8 @@ export default function useSocket() {
         useGameStore.setState(st => ({ game: { ...st.game, status: 'FINISHED' } }));
       },
 
-      onFieldworkTeamUpdate: ({ cellRef, year, avgRank, mobWorkId }) => {
+      onFieldworkTeamUpdate: ({ teamId: changedTeamId, cellRef, year, avgRank, mobWorkId }) => {
+        if (changedTeamId === useGameStore.getState().player.teamId) return;
         useGameStore.setState(st => {
           const prev = st.otherTeamsScene[cellRef] || { metaByYear: {}, evScoreByYear: {} };
           return {
@@ -457,7 +618,8 @@ export default function useSocket() {
         });
       },
 
-      onEventsTeamUpdate: ({ cellRef, year, evScore }) => {
+      onEventsTeamUpdate: ({ teamId: changedTeamId, cellRef, year, evScore }) => {
+        if (changedTeamId === useGameStore.getState().player.teamId) return;
         useGameStore.setState(st => {
           const prev = st.otherTeamsScene[cellRef] || { metaByYear: {}, evScoreByYear: {} };
           return {
@@ -477,46 +639,74 @@ export default function useSocket() {
 
       onTeamJoined:  ({ teamName }) => console.log(`🟢 ${teamName} joined`),
       onTeamOffline: ({ teamName }) => console.log(`🔴 ${teamName} offline`),
-      onTeamKicked: () => useGameStore.setState({ connectionStatus: 'kicked' }),
+      onTeamKicked: () => {
+        clearConnectionTimers();
+        useGameStore.setState({ connectionStatus: 'kicked' });
+      },
 
       onConnect: () => {
         connectedRef.current = true;
         snapshotReady = false;
-        useGameStore.setState({ connectionStatus: 'syncing' });
+        if (syncFallbackTimer) clearTimeout(syncFallbackTimer);
+        if (!hasSynchronized) useGameStore.setState({ connectionStatus: 'syncing' });
         console.log('✅ WS connected — таймер с сервера');
         const socket = getSocket();
         if (socket) {
-          socket.emit('request_full_state');
+          // Сервер сам присылает state:full при подключении. Повторяем запрос
+          // только если первоначальная синхронизация не дошла до клиента.
+          syncFallbackTimer = setTimeout(() => {
+            syncFallbackTimer = null;
+            if (socket.connected && !snapshotReady) socket.emit('request_full_state');
+          }, 5000);
         }
       },
 
       onDisconnect: (reason) => {
         connectedRef.current = false;
         snapshotReady = false;
-        useGameStore.setState(st => ({
-          connectionStatus: st.connectionStatus === 'kicked' ? 'kicked'
-            : reason === 'io server disconnect' ? 'revoked' : 'offline',
-        }));
+        clearConnectionTimers();
+        if (reason === 'io client disconnect') return;
+        if (useGameStore.getState().connectionStatus === 'kicked') return;
+        if (hasSynchronized) {
+          useGameStore.setState({ connectionStatus: 'reconnecting' });
+          disconnectNoticeTimer = setTimeout(() => {
+            disconnectNoticeTimer = null;
+            if (!snapshotReady && useGameStore.getState().connectionStatus === 'reconnecting') {
+              useGameStore.setState({ connectionStatus: 'offline' });
+            }
+          }, RECONNECT_NOTICE_DELAY_MS);
+        }
+        // Socket.IO не повторяет соединение автоматически после серверного disconnect.
+        if (reason === 'io server disconnect') {
+          const socket = getSocket();
+          setTimeout(() => {
+            if (socket && getSocket() === socket && !socket.connected
+                && !['kicked', 'revoked'].includes(useGameStore.getState().connectionStatus)) socket.connect();
+          }, 1000);
+        }
         console.log('🔴 WS disconnected');
       },
       onError: (err) => {
-        if (err.message === 'TEAM_REMOVED') useGameStore.setState({ connectionStatus: 'kicked' });
-        else if (err.message === 'INVALID_TOKEN') useGameStore.setState({ connectionStatus: 'revoked' });
+        if (err.message === 'TEAM_REMOVED' || err.message === 'INVALID_TOKEN' || err.message === 'SESSION_MISMATCH') {
+          clearConnectionTimers();
+          useGameStore.setState({ connectionStatus: err.message === 'TEAM_REMOVED' ? 'kicked' : 'revoked' });
+          getSocket()?.disconnect();
+        }
       },
     });
 
     const unsubscribeSnapshot = useGameStore.subscribe((st, prev) => {
-      if (!snapshotReady || !activeSocket.connected) return;
-      if (st.research === prev.research && st.events === prev.events
+      if (applyingFullState) return;
+      if (st.globalTimer.currentYear === prev.globalTimer.currentYear
+          && st.research === prev.research && st.events === prev.events
           && st.fieldWork === prev.fieldWork && st.results === prev.results
           && st.statistics === prev.statistics && st.licenseUnits === prev.licenseUnits
           && st.cellScenarios === prev.cellScenarios
           && st.cellScenariosProcessedYear === prev.cellScenariosProcessedYear
           && st.auctions.completed === prev.auctions.completed
-          && st.game.currentScreen === prev.game.currentScreen
           && st.game.currentLUProgress === prev.game.currentLUProgress
           && st.game.status === prev.game.status) return;
-      persistSnapshot(teamSnapshot(st));
+      queueChanges(diffTeamState(teamSnapshot(prev), teamSnapshot(st)));
     });
 
     // При возврате на вкладку — переподключаемся если сокет упал
@@ -536,7 +726,10 @@ export default function useSocket() {
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      disposed = true;
+      clearConnectionTimers();
       if (retrySnapshotTimer) clearTimeout(retrySnapshotTimer);
+      if (retryReadyTimer) clearTimeout(retryReadyTimer);
       unsubscribeSnapshot();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       disconnectSocket();
@@ -544,13 +737,14 @@ export default function useSocket() {
     };
   // Важно: зависимость от token и sessionId — при обновлении страницы
   // persist восстанавливает их, useEffect запускается заново
-  }, [token, sessionId]);
+  }, [token, sessionId, teamId]);
 }
 
 // Извлекает fieldworkByYear из данных ячеек других команд
 // и мёржит в текущий otherTeamsScene, не затирая данные от fieldwork:team_update
 function _mergeSceneFromCells(cells, myId, prevScene) {
-  const next = { ...prevScene };
+  const next = Object.fromEntries(Object.entries(prevScene || {})
+    .filter(([ref]) => cells?.[ref]?.ownedByTeamId && cells[ref].ownedByTeamId !== myId));
   Object.entries(cells || {}).forEach(([ref, cell]) => {
     if (!cell?.ownedByTeamId || cell.ownedByTeamId === myId) return;
     if (!cell.fieldworkByYear || !Object.keys(cell.fieldworkByYear).length) return;

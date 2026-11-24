@@ -463,6 +463,10 @@ export const getAvailableBlocks = (researchProgress, eventsScore = 0) => {
   return FIELD_WORK_BLOCKS.filter(block => mobilized.includes(block.mobWorkId));
 };
 
+export const areFieldWorkCardsComplete = (selections, blocks) =>
+  blocks.length > 0 && blocks.every(block =>
+    block.cards.every(card => selections?.[card.cardId] != null));
+
 /**
  * Рассчитать суммарную стоимость выбранных вариантов
  * @param {Object} selections — { cardId: optionRank, ... }
