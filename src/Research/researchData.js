@@ -29,6 +29,35 @@ export const restoreConfirmedResearchYears = (research, rows) => {
   return { ...research, progressByLU };
 };
 
+export const restoreSuccessfulResearchColumns = (research, purchases, researchRows, eventRows, currentYear) => {
+  const scoreByYearAndLU = new Map((eventRows || []).map(row => [
+    `${row.lu_id}:${row.year}`, Number(row.score) || 0,
+  ]));
+  const skipped = new Set((researchRows || []).filter(row => row.skipped)
+    .map(row => `${row.lu_id}:${row.year}`));
+  const blockedByLU = new Map();
+  const add = (luId, year, columnId) => {
+    if (!luId || !columnId || Number(year) >= Number(currentYear)
+        || skipped.has(`${luId}:${year}`)
+        || (scoreByYearAndLU.get(`${luId}:${year}`) ?? 0) < 0) return;
+    if (!blockedByLU.has(luId)) blockedByLU.set(luId, new Set());
+    blockedByLU.get(luId).add(columnId);
+  };
+  (purchases || []).forEach(row => add(row.lu_id, row.year, row.mob_id));
+  (researchRows || []).forEach(row => add(row.lu_id, row.year, row.column_id));
+  const progressByLU = Object.fromEntries(Object.entries(research.progressByLU || {}).map(([luId, progress]) => [
+    luId, { ...progress, blockedColumns: [...(blockedByLU.get(luId) || [])] },
+  ]));
+  for (const [luId, columns] of blockedByLU) {
+    const progress = progressByLU[luId] || {};
+    progressByLU[luId] = {
+      ...progress,
+      blockedColumns: [...columns],
+    };
+  }
+  return { ...research, progressByLU };
+};
+
 export const getResearchSelectionDraft = (research, year, teamId, sessionId, ownedCells) => {
   const draft = research?.selectionDraft;
   if (draft?.year !== year || draft?.teamId !== teamId || draft?.sessionId !== sessionId) {

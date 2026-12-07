@@ -1,5 +1,5 @@
 // EventsZone.jsx — таймер читается из globalTimer store, локального setInterval нет
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { generateEventLine, CARD_TYPES, RISK_CARDS, OPPORTUNITY_QUESTIONS, RANDOM_CARDS, loadEventPool } from './Eventsdata.js';
 import useGameStore from '../../store/gameStore';
 import GlobalTimer from '../GlobalTimer';
@@ -151,6 +151,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
     id: cell.cellRef, cellRef: cell.cellRef,
     name: cell.name?.replace(cell.cellRef, displayCellRef(cell.cellRef)) || `Участок ${displayCellRef(cell.cellRef)}`,
   }));
+  const ownedLURefs = ownedLUs.map(lu => lu.cellRef).join('|');
 
   const activeLUId = eventUI.activeLUId || eventUI.openCard?.luId || ownedLUs[0]?.cellRef || null;
   const setActiveLUId = (luId) => setEventUI({ activeLUId: luId });
@@ -221,22 +222,25 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
 
   const [poolReady, setPoolReady] = useState(false);
   const [poolError, setPoolError] = useState(false);
-  const loadPool = () => {
+  const loadPool = useCallback(() => {
     setPoolError(false);
     setPoolReady(false);
     loadEventPool().then(ok => {
       setPoolReady(ok);
       setPoolError(!ok);
     });
-  };
-  useEffect(loadPool, []);
+  }, []);
+  useEffect(() => {
+    if (player.sessionId && connectionStatus !== 'connected') return;
+    loadPool();
+  }, [player.sessionId, connectionStatus, loadPool]);
 
   const [answerPending, setAnswerPending] = useState(false);
   const [answerError, setAnswerError] = useState('');
   const answerRequestRef = useRef(false);
 
   useEffect(() => {
-    if (!poolReady) return;
+    if (!poolReady || (player.sessionId && connectionStatus !== 'connected')) return;
     // sessionUsedCardIds — авторитетный список всех карточек, уже выданных команде за сессию.
     // Он накапливается и не сбрасывается при смене года.
     const excludeIds = new Set(sessionUsedCardIds || []);
@@ -399,7 +403,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
     if (newSessionIds.length > 0) {
       addUsedEventCardIds(newSessionIds);
     }
-  }, [ownedLUs.length, research.progressByLU, events.linesByLU, globalYear, poolReady]);
+  }, [ownedLURefs, research.progressByLU, events.linesByLU, globalYear, poolReady, player.sessionId, connectionStatus]);
 
   const eventLines = ownedLUs.map(lu => {
     const lineData = events.linesByLU[lu.id] || {
@@ -485,7 +489,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
         selectedAnswers: state?.selectedAnswers || [],
         isCorrect: !!state?.correct,
         points: state?.points || 0,
-        skipped: !state?.revealed,
+        skipped: !state?.revealed || !!state?.skipped || !state?.selectedAnswers?.length,
         topic: card.data?.topic || '',
       }];
     });
@@ -501,7 +505,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
         stats.moneyDelta += Number(card.data.effect.value) || 0;
       }
       if (card.type === CARD_TYPES.RANDOM && state?.played) stats.moneyDelta += Number(state.money) || 0;
-      if (card.type === CARD_TYPES.OPPORTUNITY && state?.revealed && !state?.skipped) {
+      if (card.type === CARD_TYPES.OPPORTUNITY && state?.revealed && !state?.skipped && state?.selectedAnswers?.length) {
         if (state.correct) stats.correct += 1;
         else stats.wrong += 1;
       }

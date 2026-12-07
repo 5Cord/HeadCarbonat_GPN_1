@@ -30,7 +30,28 @@ const DEFAULT_TIMERS = {
     years: { 1: 25, 2: 20, 3: 15, 4: 15, 5: 10, 6: 15, 7: 15, 8: 15, 9: 10, 10: 10 },
 };
 
-const BUDGET_DEFAULTS = { students: 20000, professionals: 20000 };
+const PLAYER_TYPES = [['students', 'Студенты'], ['professionals', 'Профессионалы'], ['mixed', 'Смешанный']];
+const playerTypeLabel = (type) => PLAYER_TYPES.find(([value]) => value === type)?.[1] ?? type;
+const BUDGET_DEFAULTS = { students: 20000, professionals: 20000, mixed: 20000 };
+
+const PlayerTypeTitle = () => (
+    <div className="fs-title player-type-title">
+        <span>Тип игроков</span>
+        <span className="player-type-help">
+            <button
+                className="player-type-help-button"
+                type="button"
+                aria-label="Студенты: вопросы сложности 1 и 2. Профессионалы: 2 и 3. Смешанный: 1, 2 и 3. Режим действует для всей сессии."
+            >?</button>
+            <span className="player-type-help-tooltip" role="tooltip">
+                <h4>Уровни сложности вопросов</h4>
+                <strong>Студенты</strong> — 1–2.<br />
+                <strong>Профессионалы</strong> — 2–3.<br />
+                <strong>Смешанный</strong> — 1–3.<br />
+            </span>
+        </span>
+    </div>
+);
 
 // ── Преобразование таймеров шаблона/сессии в форму TimersForm ────────────────
 const timersFromConfig = (cfg) => {
@@ -1241,16 +1262,16 @@ const CreateSessionTab = ({ onGoToControl }) => {
                     </div>
                 </div>
                 <div className="fs">
-                    <div className="fs-title">Тип игроков</div>
+                    <PlayerTypeTitle />
                     <div className="toggle-row">
-                        {[['students', 'Студенты'], ['professionals', 'Профессионалы']].map(([v, l]) => (
+                        {PLAYER_TYPES.map(([v, l]) => (
                             <button key={v} className={`tog ${form.playerType === v ? 'tog-on' : ''}`} onClick={() => sf('playerType', v)}>{l}</button>
                         ))}
                     </div>
                 </div>
                 <div className="fs">
                     <div className="fs-title">Бюджеты (млн ₽)</div>
-                    {[['students', 'Студенты'], ['professionals', 'Профессионалы']].map(([key, label]) => (
+                    {PLAYER_TYPES.map(([key, label]) => (
                         <div key={key} className="tf-row">
                             <label>{label}</label>
                             <div className="tf-row-right">
@@ -1388,16 +1409,16 @@ const PresetForm = ({ initial, onSave, onCancel, saving, existingNames = [] }) =
                     </div>
                 </div>
                 <div className="fs">
-                    <div className="fs-title">Тип игроков</div>
+                    <PlayerTypeTitle />
                     <div className="toggle-row">
-                        {[['students', 'Студенты'], ['professionals', 'Профессионалы']].map(([v, l]) => (
+                        {PLAYER_TYPES.map(([v, l]) => (
                             <button key={v} className={`tog ${form.playerType === v ? 'tog-on' : ''}`} onClick={() => sf('playerType', v)}>{l}</button>
                         ))}
                     </div>
                 </div>
                 <div className="fs">
                     <div className="fs-title">Бюджеты (млн ₽)</div>
-                    {[['students', 'Студенты'], ['professionals', 'Профессионалы']].map(([key, label]) => (
+                    {PLAYER_TYPES.map(([key, label]) => (
                         <div key={key} className="tf-row">
                             <label>{label}</label>
                             <div className="tf-row-right">
@@ -1783,7 +1804,7 @@ const PresetsTab = () => {
                                     <strong>{p.name}</strong>
                                 </div>
                                 <div style={{ fontSize: '.85rem', color: 'var(--text3)', display: 'flex', flexDirection: 'column', gap: 2, marginBottom: '.5rem' }}>
-                                    <span>{p.gameMode === 'online' ? 'Онлайн' : 'Одиночная'} · {p.playerType === 'students' ? 'Студенты' : 'Профессионалы'}</span>
+                                    <span>{p.gameMode === 'online' ? 'Онлайн' : 'Одиночная'} · {playerTypeLabel(p.playerType)}</span>
                                     <span>Бюджет: {fmtMln(p.budget)} млн · Макс. ЛУ: {p.maxLUsPerTeam}</span>
                                 </div>
                                 <div style={{ display: 'flex', gap: 8 }}>
@@ -2050,6 +2071,8 @@ const FieldworkLUDetail = ({ lu }) => {
 };
 
 // ── НИРы за год ───────────────────────────────────────────────────────────────
+const researchColumnNames = Object.fromEntries(MOBILIZATION_WORKS.map(work => [work.id, work.name]));
+
 const ResearchYearSection = ({ research }) => {
     if (!research) return null;
     return (
@@ -2062,11 +2085,11 @@ const ResearchYearSection = ({ research }) => {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {research.lus.map(lu => (
                         <div key={lu.luId} style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8, padding: '10px 14px' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: lu.purchases?.length ? 8 : 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: lu.purchases?.length ? 8 : 0 }}>
                                 <span style={{ fontWeight: 700, color: '#1e293b', fontSize: '0.8125rem' }}>Участок {lu.luId}</span>
                                 <span style={{ fontSize: '0.75rem', color: '#64748b' }}>{fmtNumber(lu.totalSpent)} млн</span>
                                 {lu.skipped && <span style={{ fontSize: '0.6875rem', background: '#fef3c7', color: '#92400e', padding: '1px 6px', borderRadius: 4 }}>Пропущено</span>}
-                                {lu.columnId && <span style={{ fontSize: '0.6875rem', color: '#7c3aed', background: '#ede9fe', padding: '1px 6px', borderRadius: 4 }}>Колонна: {lu.columnId}</span>}
+                                {lu.columnId && <span style={{ fontSize: '0.6875rem', color: '#7c3aed', background: '#ede9fe', padding: '1px 6px', borderRadius: 4 }}>Колонна: {researchColumnNames[lu.columnId] || lu.columnId}</span>}
                             </div>
                             {lu.purchases && lu.purchases.length > 0 && (
                                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -2280,10 +2303,13 @@ const YearTab = ({ sessionId, teamId, availableYears }) => {
                     {/* Полевые работы */}
                     <section>
                         <h3 style={sectionTitleStyle}> Полевые работы за год {selectedYear}</h3>
-                        {data.fieldwork?.lus?.length > 0 ? (
+                        {data.fieldwork?.totalCost > 0 ? (
                             <>
                                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
                                     <MetricCard label="Итого стоимость" value={`${fmtNumber(data.fieldwork.totalCost)} млн`} color="#0369a1" accent />
+                                    {data.fieldwork.mobilizations?.length > 0 && (
+                                        <MetricCard label="Мобилизация" value={`${fmtNumber(data.fieldwork.mobilizations.reduce((sum, item) => sum + item.cost, 0))} млн`} color="#0369a1" />
+                                    )}
                                     {(() => {
                                         const lus = data.fieldwork.lus.filter(f => f.qualityScore > 0);
                                         if (!lus.length) return null;
@@ -2291,6 +2317,15 @@ const YearTab = ({ sessionId, teamId, availableYears }) => {
                                         return <MetricCard label="Ср. качество" value={`${avg} / 100`} color={avg >= 70 ? '#16a34a' : avg >= 40 ? '#d97706' : '#dc2626'} />;
                                     })()}
                                 </div>
+                                {data.fieldwork.mobilizations?.length > 0 && (
+                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+                                        {data.fieldwork.mobilizations.map((item, index) => (
+                                            <span key={`${item.luId}-${index}`} style={{ fontSize: '0.75rem', color: '#0369a1', background: '#f0f9ff', padding: '4px 8px', borderRadius: 4 }}>
+                                                Участок {item.luId}: мобилизация {item.name} — {fmtNumber(item.cost)} млн
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                                     {data.fieldwork.lus.map((lu, i) => <FieldworkLUDetail key={lu.luId || i} lu={lu} />)}
                                 </div>
@@ -2738,13 +2773,21 @@ const DashboardTab = ({ sessions, globalStats }) => {
     const handleSessChange = (sid) => { setSessId(sid); setExportError(''); load(sid); };
 
     const handleExport = async () => {
-        if (!sessId || exporting) return;
+        if (!sessId || exporting || loading) return;
         setExporting(true);
         setExportError('');
         try {
-            const report = await apiAction(`/api/admin/sessions/${encodeURIComponent(sessId)}/final-stats`, 'GET');
+            if (!teamsData || !ratingData || ratingData.sessionId !== sessId) {
+                throw new Error('Дождитесь загрузки графиков выбранной сессии.');
+            }
+            const [report, topics] = await Promise.all([
+                apiAction(`/api/admin/sessions/${encodeURIComponent(sessId)}/final-stats`, 'GET'),
+                apiAction(`/api/admin/sessions/${encodeURIComponent(sessId)}/topic-stats`, 'GET'),
+            ]);
+            const { renderDashboardCharts } = await import('./admin/chartExport');
+            const chartImages = await renderDashboardCharts(report);
             const { downloadSessionExcel } = await import('./admin/sessionExcel');
-            await downloadSessionExcel(report, sessions.find(session => session.id === sessId));
+            await downloadSessionExcel(report, sessions.find(session => session.id === sessId), { chartImages, topics });
         } catch (error) {
             setExportError(error.message === 'Unauthorized'
                 ? 'Сессия администратора истекла. Войдите снова.'
@@ -2845,7 +2888,7 @@ const DashboardTab = ({ sessions, globalStats }) => {
                 <button className="tb tb-gray" onClick={() => load(sessId)} disabled={!sessId || loading}>
                     ↻ Обновить
                 </button>
-                <button className="tb tb-primary" onClick={handleExport} disabled={!sessId || exporting}>
+                <button className="tb tb-primary" onClick={handleExport} disabled={!sessId || exporting || loading || !teamsData || ratingData?.sessionId !== sessId}>
                     {exporting ? 'Подготовка Excel…' : '↓ Выгрузить Excel'}
                 </button>
             </div>
@@ -3017,7 +3060,7 @@ const DashboardTab = ({ sessions, globalStats }) => {
                                 return (
                                     <div className="dash-chart-card">
                                         <div className="dash-chart-title">Точность ответов на вопросы</div>
-                                        <div className="dash-chart-hint">Пропущенные вопросы исключены; все отвеченные вопросы имеют одинаковый вес</div>
+                                        <div className="dash-chart-hint">Учитываются только вопросы с ответом; ошибочные ответы считаются неверными, сложность не влияет на результат</div>
                                         <ResponsiveContainer width="100%" height={Math.max(eventsData.length * 44 + 40, 180)}>
                                             <BarChart data={normData} layout="vertical" margin={{ top: 4, right: 8, left: 8, bottom: 4 }}>
                                                 <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#e2e8f0" />
@@ -3113,11 +3156,12 @@ const RatingTable = ({ title, hint, teams, metricKey, valueLabel, costKey, value
     });
     return (
         <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: 12, overflowX: 'auto', marginBottom: 20 }}>
+            <div style={{ minWidth: metricKey === 'extraCosts' ? 1500 : undefined }}>
             <div style={{ padding: '14px 16px', background: '#1e3a5f', color: '#fff' }}>
                 <div style={{ fontWeight: 700, fontSize: '0.9375rem' }}>{title}</div>
                 {hint && <div style={{ fontSize: '0.75rem', color: '#93c5fd', marginTop: 2 }}>{hint}</div>}
             </div>
-            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+            <table style={{ width: '100%', tableLayout: metricKey === 'extraCosts' ? 'fixed' : undefined, borderCollapse: 'collapse' }}>
                 <thead>
                     <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0' }}>
                         <th style={{ padding: '8px 12px', textAlign: 'left', fontSize: '0.75rem', color: '#64748b', fontWeight: 600 }}>Место</th>
@@ -3156,6 +3200,7 @@ const RatingTable = ({ title, hint, teams, metricKey, valueLabel, costKey, value
                     })}
                 </tbody>
             </table>
+            </div>
         </div>
     );
 };
@@ -3336,7 +3381,14 @@ const RatingTab = ({ sessions, sessId: externalSessId, externalData }) => {
                         metricKey="extraCosts"
                         valueHeader="Итог, млн"
                         extraColumns={[
+                            { key: 'pipeline', header: 'Нефтепровод, млн', render: m => fmtNumber(m.breakdown?.pipeline ?? 0) },
+                            { key: 'information', header: 'Информация, млн', render: m => fmtNumber(m.breakdown?.information ?? 0) },
+                            { key: 'auctions', header: 'Аукционы, млн', render: m => fmtNumber(m.breakdown?.auctions ?? 0) },
+                            { key: 'riskPenalties', header: 'Штрафы риска, млн', render: m => fmtNumber(m.breakdown?.riskPenalties ?? 0) },
+                            { key: 'randomPenalties', header: 'Штрафы случайности, млн', render: m => fmtNumber(m.breakdown?.randomPenalties ?? 0) },
                             { key: 'expenses', header: 'Затраты, млн', render: m => fmtNumber(m.expenses) },
+                            { key: 'riskBonuses', header: 'Бонусы риска, млн', render: m => fmtNumber(m.breakdown?.riskBonuses ?? 0) },
+                            { key: 'randomBonuses', header: 'Бонусы случайности, млн', render: m => fmtNumber(m.breakdown?.randomBonuses ?? 0) },
                             { key: 'bonuses', header: 'Бонусы, млн', render: m => fmtNumber(m.bonuses) },
                         ]}
                         valueLabel={m => fmtNumber(m.value)}
@@ -3344,7 +3396,7 @@ const RatingTab = ({ sessions, sessId: externalSessId, externalData }) => {
 
                     <RatingTable
                         title="5. Точность ответов на вопросы"
-                        hint="Каждый отвеченный вопрос имеет одинаковый вес; пропущенные исключены, без ответов место и очки не назначаются"
+                        hint="Учитываются только вопросы с ответом: верные и ошибочные. Пропущенные исключены, сложность не влияет на результат"
                         teams={teams}
                         metricKey="answerAccuracy"
                         valueHeader="Точность"
@@ -3657,6 +3709,7 @@ const AdminPanel = ({ onLogout }) => {
                                             </div>
                                             <div className="sc-meta">
                                                 <span className="sc-meta-item">{s.game_mode === 'online' ? 'Онлайн' : 'Одиночная'}</span>
+                                                <span className="sc-meta-item">{playerTypeLabel(s.player_type)}</span>
                                                 <span className="sc-meta-item">{s.teamsCount || 0} команд</span>
                                                 <span className="sc-meta-item">Макс. {s.max_lus ?? s.maxLUsPerTeam ?? '—'} ЛУ</span>
                                             </div>
@@ -3686,7 +3739,7 @@ const AdminPanel = ({ onLogout }) => {
                                         {teams.map(t => (
                                             <tr key={t.id}>
                                                 <td><strong>{t.name}</strong></td>
-                                                <td>{t.experience === 'students' ? 'Студенты' : 'Профессионалы'}</td>
+                                                <td>{playerTypeLabel(t.experience)}</td>
                                                 <td>{t.members_json?.length || 0}</td>
                                                 <td>{t.session_code || '—'}</td>
                                                 <td>

@@ -10,6 +10,7 @@ import useGameStore from '../store/gameStore';
 import useGlobalTimer from './useGlobalTimer';
 import useSocket from './useSocket';
 import { getSocket } from './apiHelpers';
+import { replayInstruction } from './instructionReplay';
 import './App.css';
 
 // ─── DEV Reset Button ─────────────────────────────────────────────────────────
@@ -91,6 +92,7 @@ function App() {
 
   const { player, resetGame, leaveSession } = useGameStore();
   const gameStatus = useGameStore(s => s.game.status); // ← НОВАЯ СТРОКА
+  const currentScreen = useGameStore(s => s.game.currentScreen);
   const connectionStatus = useGameStore(s => s.connectionStatus);
   const yearEndToast = useGameStore(s => s.yearEndToast);
 
@@ -205,6 +207,11 @@ function App() {
         </div>
       )}
       <div style={{ position: 'fixed', bottom: 56, right: 16, zIndex: 9999, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+        {['region_map', 'research', 'events', 'field_work', 'results'].includes(currentScreen) && (
+          <button onClick={() => replayInstruction(currentScreen)} style={btnBase}>
+            Повторить инструкцию
+          </button>
+        )}
         <button
           onClick={() => setShowBugReport(true)}
           style={{ ...btnBase, background: 'rgba(20,10,40,0.85)', borderColor: 'rgba(239,68,68,0.4)', color: '#fca5a5' }}

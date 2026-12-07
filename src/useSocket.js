@@ -12,10 +12,13 @@
 import { useEffect, useRef } from 'react';
 import useGameStore from '../store/gameStore';
 import { connectSocket, disconnectSocket, getSocket } from './apiHelpers';
-import { normalizeResearchConfig, restoreConfirmedResearchYears } from './Research/researchData';
+import { normalizeResearchConfig, restoreConfirmedResearchYears, restoreSuccessfulResearchColumns } from './Research/researchData';
 import { resolveLicenseUnits } from './RegionMap/luCards';
-import { restoreSavedTeamState, restoreLiveTeamState, restoreFieldWorkRows, restoreStageProgress } from './teamSnapshotRestore';
+import { restoreSavedTeamState, restoreLiveTeamState, restoreFieldWorkRows, restoreStageProgress, reconcileResearchPurchases } from './teamSnapshotRestore';
+import { applyCompanyPlotProgress, normalizeCompanyPlotScenarios } from './Research/companyPlotProgress';
 import { applyTeamChanges, diffTeamState } from './teamStatePatch';
+import { hasStaleActiveEventYear } from './Events/eventYearState';
+import { syncTimerClock, clearTimerClock } from './timerClock';
 
 // Пустой прогресс ЛУ для восстановления из БД.
 const emptyLUProgress = () => ({
@@ -120,6 +123,7 @@ export default function useSocket() {
 
       // ── Таймер ── ГЛАВНЫЙ источник времени в онлайне ──────────────────────
       onTimerTick: (data) => {
+        syncTimerClock(data);
         useGameStore.setState(st => ({
           globalTimer: {
             ...st.globalTimer,
@@ -153,6 +157,7 @@ export default function useSocket() {
       },
 
       onTimerState: (data) => {
+        syncTimerClock(data);
         console.log(`🕐 [FRONT] timer:state year=${data.currentYear} phase=${data.phase} t=${data.timeRemaining}`);
         useGameStore.setState(st => ({
           globalTimer: {
@@ -199,6 +204,9 @@ export default function useSocket() {
       onRefusalRequired: () => {
         useGameStore.setState({ navigateToRefusal: true });
       },
+      onCompanyExchangeRequired: () => {
+        useGameStore.setState({ companyExchangeRecovery: 'pending' });
+      },
 
       // ── Карта ────────────────────────────────────────────────────────────
       onCellsUpdated: (cells) => {
@@ -211,6 +219,8 @@ export default function useSocket() {
         });
         useGameStore.setState(st => ({
           gridCells: { owned, allTeams: cells },
+          research: applyCompanyPlotProgress(st.research, owned),
+          cellScenarios: normalizeCompanyPlotScenarios(st.cellScenarios, owned),
           otherTeamsScene: _mergeSceneFromCells(cells, myId, st.otherTeamsScene),
         }));
       },
@@ -279,7 +289,9 @@ export default function useSocket() {
 
       // ── Полный стейт при коннекте / реконнекте ───────────────────────────
       onCellsScenariosUpdated: ({ scenarios }) => {
-        useGameStore.setState({ cellScenarios: scenarios ?? {} });
+        useGameStore.setState(st => ({
+          cellScenarios: normalizeCompanyPlotScenarios(scenarios ?? {}, st.gridCells.owned),
+        }));
       },
 
       onTeamState: ({ state, revision }) => {
@@ -296,6 +308,8 @@ export default function useSocket() {
         useGameStore.setState(current => {
           const restored = restoreLiveTeamState(current, merged, current.globalTimer.currentYear);
           if (!restored) return current;
+          restored.research = applyCompanyPlotProgress(restored.research, current.gridCells.owned);
+          restored.cellScenarios = normalizeCompanyPlotScenarios(restored.cellScenarios, current.gridCells.owned);
           if (knownLuCardIds?.length) {
             restored.licenseUnits = { ...restored.licenseUnits,
               owned: resolveLicenseUnits(current.player.sessionConfig?.luCards)
@@ -318,10 +332,13 @@ export default function useSocket() {
             .filter(card => knownLuCardIds.includes(card.id)) } }));
       },
 
-      onFullState: ({ timer, cells, auctions, budget, researchRows, eventsRows, eventAnswerRows, fieldWorkRows, resultRows, purchaseRows, luCardIds, scenarios, savedState, snapshotRevision: serverRevision }) => {
+      onFullState: ({ timer, cells, auctions, budget, researchRows, eventsRows, eventAnswerRows, fieldWorkRows, resultRows, purchaseRows, luCardIds, scenarios, refusalDecision, fifthYearRefusal, refusalWindow, savedState, snapshotRevision: serverRevision }) => {
         if (!activeSocket.connected || useGameStore.getState().connectionStatus === 'kicked') return;
-        if (hasSynchronized && Number(serverRevision) < snapshotRevision) return;
-        let recoveryBaseline = savedState || {};
+        // A stale team snapshot must not hide newer server ownership or refusal decisions.
+        if (hasSynchronized && Number(serverRevision) < snapshotRevision) savedState = null;
+        const recoveringConnection = !hasSynchronized || useGameStore.getState().connectionStatus !== 'connected';
+        if (timer) syncTimerClock(timer);
+        let recoveryBaseline = savedState || teamSnapshot(useGameStore.getState());
         if (Array.isArray(luCardIds)) knownLuCardIds = [...new Set([...(knownLuCardIds || []), ...luCardIds])];
         applyingFullState = true;
         snapshotReady = false;
@@ -335,6 +352,10 @@ export default function useSocket() {
             }
             return restoreSavedTeamState(st, savedState, currentYear);
           });
+        }
+        if (timer?.currentYear != null
+            && hasStaleActiveEventYear(useGameStore.getState().events, timer.currentYear)) {
+          useGameStore.getState().resetEventCardsForNewYear(timer.currentYear);
         }
         if (scenarios) useGameStore.setState({ cellScenarios: scenarios });
         useGameStore.setState(st => {
@@ -433,7 +454,6 @@ export default function useSocket() {
               const rate    = byId[row.work_id]?.successRates?.[row.mob_id] ?? 0;
               const year    = row.year;
               const cost    = Number(row.cost) || 0;
-              if (prog.purchasedCellsByYear[year]?.[cellKey]) continue;
               const alreadyRecorded = (prog.purchasedWorksByYear[year] || []).some(work =>
                 (typeof work === 'string' ? work : work.id) === cellKey);
 
@@ -466,10 +486,14 @@ export default function useSocket() {
               }
               prog.columnsByYear[year] = row.mob_id;
             }
-            restoredResearch = { ...st.research, progressByLU };
+            restoredResearch = reconcileResearchPurchases(
+              { ...st.research, progressByLU }, purchaseRows, newTimer.currentYear);
           }
 
           restoredResearch = restoreConfirmedResearchYears(restoredResearch, researchRows);
+          restoredResearch = restoreSuccessfulResearchColumns(
+            restoredResearch, purchaseRows, researchRows, eventsRows, newTimer.currentYear);
+          restoredResearch = applyCompanyPlotProgress(restoredResearch, owned);
 
           // Подтверждённые сервером карточки и очки имеют приоритет над локальным снимком.
           let restoredEvents = st.events;
@@ -549,6 +573,7 @@ export default function useSocket() {
                   .filter(card => luCardIds.includes(card.id))
                 : st.licenseUnits.owned },
             research:    restoredResearch,
+            cellScenarios: normalizeCompanyPlotScenarios(scenarios ?? st.cellScenarios, owned),
             events:      restoredEvents,
             fieldWork:   restoredFieldWork,
             results:     restoredResults,
@@ -559,6 +584,12 @@ export default function useSocket() {
           useGameStore.setState(st => restoreLiveTeamState(st,
             applyTeamChanges(teamSnapshot(st), pendingChanges), timer?.currentYear ?? st.globalTimer.currentYear) || st);
         }
+        useGameStore.setState(st => {
+          const research = applyCompanyPlotProgress(st.research, st.gridCells.owned);
+          const cellScenarios = normalizeCompanyPlotScenarios(st.cellScenarios, st.gridCells.owned);
+          return research === st.research && cellScenarios === st.cellScenarios
+            ? st : { research, cellScenarios };
+        });
         if (earlyTeamState && Number(earlyTeamState.revision) > Number(serverRevision || 0)) {
           useGameStore.setState(st => restoreLiveTeamState(st,
             applyTeamChanges(earlyTeamState.state, pendingChanges), timer?.currentYear ?? st.globalTimer.currentYear) || st);
@@ -567,6 +598,21 @@ export default function useSocket() {
         }
         earlyTeamState = null;
         snapshotRevision = Math.max(snapshotRevision, Number(serverRevision) || 0);
+        if (recoveringConnection && Number(timer?.currentYear) === 3 && refusalDecision) {
+          useGameStore.setState({ companyExchangeRecovery: refusalDecision.exchange_status });
+        }
+        const refusalYear = Number(timer?.currentYear);
+        const keepCount = refusalYear === 3 ? 2 : refusalYear === 5 ? 1 : null;
+        const ownedCount = Object.keys(useGameStore.getState().gridCells.owned || {}).length;
+        if (recoveringConnection && refusalYear === 5 && fifthYearRefusal && ownedCount <= 1) {
+          useGameStore.setState({ postRefusalGeologyRecoveryRef:
+            Object.keys(useGameStore.getState().gridCells.owned || {})[0] || '' });
+        }
+        if (recoveringConnection && keepCount !== null && ownedCount > keepCount
+            && (refusalWindow || timer?.pendingRefusal
+              || (timer?.phase === 'RESULTS' && timer?.timeRemaining <= 0))) {
+          useGameStore.setState({ navigateToRefusal: true });
+        }
         snapshotReady = true;
         hasSynchronized = true;
         if (retrySnapshotTimer) {
@@ -641,6 +687,7 @@ export default function useSocket() {
       onTeamOffline: ({ teamName }) => console.log(`🔴 ${teamName} offline`),
       onTeamKicked: () => {
         clearConnectionTimers();
+        clearTimerClock();
         useGameStore.setState({ connectionStatus: 'kicked' });
       },
 
@@ -689,6 +736,7 @@ export default function useSocket() {
       onError: (err) => {
         if (err.message === 'TEAM_REMOVED' || err.message === 'INVALID_TOKEN' || err.message === 'SESSION_MISMATCH') {
           clearConnectionTimers();
+          clearTimerClock();
           useGameStore.setState({ connectionStatus: err.message === 'TEAM_REMOVED' ? 'kicked' : 'revoked' });
           getSocket()?.disconnect();
         }
@@ -727,6 +775,7 @@ export default function useSocket() {
 
     return () => {
       disposed = true;
+      clearTimerClock();
       clearConnectionTimers();
       if (retrySnapshotTimer) clearTimeout(retrySnapshotTimer);
       if (retryReadyTimer) clearTimeout(retryReadyTimer);

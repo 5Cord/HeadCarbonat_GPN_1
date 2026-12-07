@@ -24,7 +24,6 @@ const GameBoard = () => {
     const expandedField = savedScreen != null ? (SCREEN_TO_FIELD[savedScreen] ?? null) : null;
     const [showInfoCards, setShowInfoCards] = useState(false);
     const [selectedInfoCard, setSelectedInfoCard] = useState(null);
-    const [isWideScreen, setIsWideScreen] = useState(window.innerWidth > 1580);
     const [viewMode, setViewMode] = useState(null);
 
     // Текущий экран хранится в Zustand и восстанавливается вместе с сессией.
@@ -37,6 +36,8 @@ const GameBoard = () => {
         purchaseLU, getCurrentLU, globalTimer,
         navigateToResearch, setNavigateToResearch,
         navigateToRefusal, setNavigateToRefusal,
+        companyExchangeRecovery,
+        postRefusalGeologyRecoveryRef,
         setTriggerRefusal,
         showRegionMapBanner, setShowRegionMapBanner,
     } = useGameStore();
@@ -78,12 +79,6 @@ const GameBoard = () => {
     );
 
     useEffect(() => {
-        const handleResize = () => setIsWideScreen(window.innerWidth > 1580);
-        window.addEventListener('resize', handleResize);
-        return () => window.removeEventListener('resize', handleResize);
-    }, []);
-
-    useEffect(() => {
         if (!navigateToResearch) return;
         setNavigateToResearch(false);
         if (currentLU) {
@@ -111,6 +106,14 @@ const GameBoard = () => {
         setTriggerRefusal(true);
         setExpandedField(1);
     }, [navigateToRefusal]);
+
+    useEffect(() => {
+        if (companyExchangeRecovery && currentYear === 3) setExpandedField(1);
+    }, [companyExchangeRecovery, currentYear]);
+
+    useEffect(() => {
+        if (postRefusalGeologyRecoveryRef !== null && currentYear === 5) setExpandedField(1);
+    }, [postRefusalGeologyRecoveryRef, currentYear]);
 
     useEffect(() => {
         if (!showRegionMapBanner) return;

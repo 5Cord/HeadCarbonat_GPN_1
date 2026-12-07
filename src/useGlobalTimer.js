@@ -1,8 +1,8 @@
 /**
  * useGlobalTimer.js
  *
- * Онлайн:  таймер тикает на СЕРВЕРЕ → timer:tick через WS → обновляет стор.
- *          Локальный setInterval НЕ тикает — только проверяет связь.
+ * Онлайн: сервер присылает абсолютный срок фазы; между сообщениями клиент
+ *          вычисляет оставшееся время по монотонным часам, включая разрывы связи.
  *
  * Оффлайн: нет WS (мок/нет бэка) → локальный setInterval тикает как раньше.
  *
@@ -15,6 +15,7 @@
 import { useEffect, useRef } from 'react';
 import useGameStore from '../store/gameStore';
 import { getSocket } from './apiHelpers';
+import { projectedTimerSeconds } from './timerClock';
 
 export const YEAR_DURATIONS_SEC = {
   1: 25 * 60, 2: 20 * 60, 3: 15 * 60, 4: 15 * 60, 5: 10 * 60,
@@ -36,17 +37,24 @@ export default function useGlobalTimer() {
     // пока флаг не выставлен (например, AdminPanel запускает таймер вручную).
 
     intervalRef.current = setInterval(() => {
-      // Проверяем: есть ли живой WS-коннект к серверу?
-      const socket = getSocket();
-      const isServerConnected = socket?.connected === true;
-
-      if (!isServerConnected && !useGameStore.getState().player.sessionId) {
-        // Оффлайн / мок-режим — считаем время локально
+      const state = useGameStore.getState();
+      if (state.player.sessionId) {
+        // Между серверными сообщениями и при потере связи отображаем время
+        // от последней серверной отметки. После восстановления связи оно уточнится.
+        const remaining = projectedTimerSeconds(state.globalTimer);
+        if (remaining != null && remaining !== state.globalTimer.timeRemaining) {
+          useGameStore.setState(current => ({
+            globalTimer: {
+              ...current.globalTimer,
+              timeRemaining: remaining,
+              refusalTimeLeft: current.globalTimer.pendingRefusal
+                ? remaining : current.globalTimer.refusalTimeLeft,
+            },
+          }));
+        }
+      } else if (!getSocket()?.connected) {
         tickGlobalTimer();
       }
-      // Онлайн — ничего не делаем.
-      // timer:tick из useSocket.js обновляет стор напрямую,
-      // и timeRemaining берётся с сервера — у всех одинаковое.
     }, 1000);
 
     return () => {
@@ -54,9 +62,7 @@ export default function useGlobalTimer() {
         clearInterval(intervalRef.current);
         intervalRef.current = null;
       }
-      // stopGlobalTimer только в оффлайн-режиме имеет смысл,
-      // но оставляем для чистоты — в онлайне сервер всё равно главный.
-      stopGlobalTimer();
+      if (!useGameStore.getState().player.sessionId) stopGlobalTimer();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

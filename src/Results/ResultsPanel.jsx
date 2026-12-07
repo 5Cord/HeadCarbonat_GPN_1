@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import './ResultsPanel.css';
 import useGameStore from '../../store/gameStore';
 import GlobalTimer from '../GlobalTimer';
-import { FIELD_WORK_BLOCKS } from '../FieldWork/Fieldworkdata';
+import { FIELD_WORK_BLOCKS, LEGACY_5GS_BLOCK } from '../FieldWork/Fieldworkdata';
 import BudgetBar from '../Budgetbar.jsx';
 import { getSocket } from '../apiHelpers';
 import ResultsPanelTour from './ResultsPanelTour';
@@ -335,7 +335,7 @@ const ResultsPanel = ({ onComplete, onBack, onMenu }) => {
   const activeFwData = activeLU ? (fieldWork.selectionsByLU[activeLU.cellRef] || null) : null;
   const workedYears = getWorkedYears(activeFwData);
   const companyWorkResults = activeLU
-    ? getCompanyWorkResults(activeLU.cellRef, gridCells.owned, cellScenarios)
+    ? getCompanyWorkResults(activeLU.cellRef, gridCells.owned)
     : [];
 
   const blockByMobId = {};
@@ -347,7 +347,7 @@ const ResultsPanel = ({ onComplete, onBack, onMenu }) => {
     const rp = research.progressByLU[cellRef];
     if (sc < 0) return 'failed';
     if (getWorkedYears(fw).length > 0) return 'done';
-    if (getCompanyWorkResults(cellRef, gridCells.owned, cellScenarios).length > 0) return 'done';
+    if (getCompanyWorkResults(cellRef, gridCells.owned).length > 0) return 'done';
     if (!rp?.mobilizedColumns?.length) return 'noResearch';
     return 'noWork';
   };
@@ -588,7 +588,9 @@ const ResultsPanel = ({ onComplete, onBack, onMenu }) => {
                       </td>
                       {TABLE_COLUMNS.map(col => {
                         const primaryBlock = blockByMobId[col.mobWorkId];
-                        const altBlock = col.altMobWorkId ? blockByMobId[col.altMobWorkId] : null;
+                        const altBlock = col.mobWorkId === 'drilling_5gs'
+                          ? LEGACY_5GS_BLOCK
+                          : col.altMobWorkId ? blockByMobId[col.altMobWorkId] : null;
                         return (
                           <td key={col.mobWorkId} className="rp-td">
                             {workedYears.length === 1

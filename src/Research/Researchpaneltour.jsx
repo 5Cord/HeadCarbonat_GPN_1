@@ -10,6 +10,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import './Researchpaneltour.css';
+import { listenForInstructionReplay } from '../instructionReplay';
 
 const TOUR_KEY = 'researchPanel_tourDone';
 
@@ -64,7 +65,7 @@ const RESEARCH_TOUR_STEPS = [
     id: 'legend',
     icon: '',
     title: 'Легенда цветовых групп',
-    text: 'Столбцы таблицы разбиты на 4 группы: Сейсморазведка (серый), Поисково-разведочное бурение (оранжевый), Проектирование разработки, Управление разработкой (синий). Каждая группа доступна только в определённые годы.',
+    text: 'Столбцы таблицы разбиты на 4 группы: Сейсморазведка, Поисково-разведочное бурение, Проектирование разработки, Управление разработкой. Каждая группа доступна только в определённые годы.',
     target: '[class*="groupLegend"]',
     placement: 'bottom',
   },
@@ -353,6 +354,10 @@ function Arrow({ placement }) {
 export default function ResearchPanelTour({ globalYear, onDone }) {
   const [step, setStep] = useState(0);
   const [visible, setVisible] = useState(false);
+  useEffect(() => listenForInstructionReplay('research', () => {
+    setStep(0);
+    setVisible(true);
+  }), []);
   const [rect, setRect] = useState(null);
   const [scrollReady, setScrollReady] = useState(true);
   const tooltipRef = useRef(null);

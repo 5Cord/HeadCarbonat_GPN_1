@@ -1,6 +1,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import './Resultspaneltour.css';
+import { listenForInstructionReplay } from '../instructionReplay';
 
 const TOUR_KEY = 'resultsPanel_tourDone';
 
@@ -210,6 +211,10 @@ function Arrow({ placement }) {
 export default function ResultsPanelTour({ globalYear, onDone }) {
   const [step, setStep]               = useState(0);
   const [visible, setVisible]         = useState(false);
+  useEffect(() => listenForInstructionReplay('results', () => {
+    setStep(0);
+    setVisible(true);
+  }), []);
   const [rect, setRect]               = useState(null);
   const [scrollReady, setScrollReady] = useState(true);
   const tooltipRef                    = useRef(null);

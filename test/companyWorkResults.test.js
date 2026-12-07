@@ -8,11 +8,10 @@ test('shows the completed SRR and search drilling for an acquired company plot',
   assert.deepEqual(getCompanyWorkResults('D8', owned, scenarios), ['srr_3d', '1pr']);
 });
 
-test('shows only work recorded in the scenario', () => {
+test('shows fixed company work even when an older scenario recorded 2D or is missing', () => {
   const owned = { D8: { cellRef: 'D8' } };
-  assert.deepEqual(getCompanyWorkResults('D8', owned, { D8: { workId: '1pr' } }), ['1pr']);
-  assert.deepEqual(getCompanyWorkResults('D8', owned, { D8: { srrWorkId: 'srr_2d' } }), ['srr_2d']);
-  assert.deepEqual(getCompanyWorkResults('D8', owned, { D8: { workId: '3r' } }), []);
+  assert.deepEqual(getCompanyWorkResults('D8', owned, { D8: { srrWorkId: 'srr_2d' } }), ['srr_3d', '1pr']);
+  assert.deepEqual(getCompanyWorkResults('D8', owned, {}), ['srr_3d', '1pr']);
 });
 
 test('does not expose company work on an unowned plot or a normal plot', () => {

@@ -8,6 +8,7 @@ import GeologyInfoCard from '../Results/GeologyInfoCard';
 import PipelineCompletionModal from './PipelineCompletionModal';
 import { BLOCKED_CELLS } from '../RegionMap/blockedCells';
 import { getDisplayCellRef } from '../RegionMap/regionMapRotation';
+import { applyCompanyPlotProgress, normalizeCompanyPlotScenarios } from './companyPlotProgress';
 import ResearchPanelTour, { RefusalTour } from './Researchpaneltour';
 import BudgetBar from '../Budgetbar.jsx';
 import { getSocket } from '../apiHelpers';
@@ -97,9 +98,20 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
 
   const globalTimer = useGameStore(s => s.globalTimer);
   const globalYear = useGameStore(s => s.game.currentYear);
+  const connectionStatus = useGameStore(s => s.connectionStatus);
+  useEffect(() => {
+    useGameStore.setState(st => {
+      const nextResearch = applyCompanyPlotProgress(st.research, st.gridCells.owned);
+      const cellScenarios = normalizeCompanyPlotScenarios(st.cellScenarios, st.gridCells.owned);
+      return nextResearch === st.research && cellScenarios === st.cellScenarios
+        ? st : { research: nextResearch, cellScenarios };
+    });
+  }, [gridCells.owned]);
   const otherTeamsScene  = useGameStore(s => s.otherTeamsScene);
   const cellScenarios    = useGameStore(s => s.cellScenarios);
   const triggerRefusal = useGameStore(s => s.triggerRefusal);
+  const companyExchangeRecovery = useGameStore(s => s.companyExchangeRecovery);
+  const postRefusalGeologyRecoveryRef = useGameStore(s => s.postRefusalGeologyRecoveryRef);
   const setTriggerRefusal = useGameStore(s => s.setTriggerRefusal);
   const setShowRegionMapBanner = useGameStore(s => s.setShowRegionMapBanner);
   const timeRemaining = globalTimer.timeRemaining;
@@ -135,6 +147,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   const [showYearResultsModal, setShowYearResultsModal] = useState(false);
   const [resultsTimeRemaining, setResultsTimeRemaining] = useState(RESULTS_DURATION);
   const resultsTimerRef = useRef(null);
+  const resultsDeadlineRef = useRef(null);
 
   const [showFinalModal, setShowFinalModal] = useState(false);
   const [showRefusalModal, setShowRefusalModal] = useState(false);
@@ -146,6 +159,8 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   const [exchangeMyRef, setExchangeMyRef] = useState(null);
   const [exchangeCompanyRef, setExchangeCompanyRef] = useState(null);
   const [exchangeError, setExchangeError] = useState('');
+  const [exchangeSaving, setExchangeSaving] = useState(false);
+  const exchangeSubmittingRef = useRef(false);
   const [showYearConfirm, setShowYearConfirm] = useState(false);
   const [refusalRefs, setRefusalRefs] = useState([]);
 
@@ -159,6 +174,9 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   const [refusalLeft, setRefusalLeft] = useState(0);
   const [inRefusal, setInRefusal] = useState(false);
   const refusalIntervalRef = useRef(null);
+  const refusalDeadlineRef = useRef(null);
+  const displayedRefusalLeft = player.sessionId && globalTimer.pendingRefusal
+    ? globalTimer.refusalTimeLeft : refusalLeft;
   const refusalSubmittingRef = useRef(false);
   const refusalFinishedRef = useRef(false);
   const [refusalSaving, setRefusalSaving] = useState(false);
@@ -214,33 +232,23 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   }, []);
 
   useEffect(() => {
-    if (player.sessionId) return;
-    if (timeRemaining > 0) return;
-    if (inRefusal) return;
-    handleYearEnd();
-  }, [timeRemaining]);
-
-  useEffect(() => {
     if (showYearConfirm || purchaseModal || showYearResultsModal) pauseGlobalTimer();
     else if (!inRefusal) resumeGlobalTimer();
   }, [showYearConfirm, purchaseModal, showYearResultsModal, inRefusal]);
 
   useEffect(() => {
     if (!showYearResultsModal) return;
-    setResultsTimeRemaining(RESULTS_DURATION);
+    resultsDeadlineRef.current = Date.now() + RESULTS_DURATION * 1000;
     resultsTimerRef.current = setInterval(() => {
-      setResultsTimeRemaining(prev => {
-        if (prev <= 1) { clearInterval(resultsTimerRef.current); return 0; }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(resultsTimerRef.current);
+      const remaining = Math.max(0, Math.ceil((resultsDeadlineRef.current - Date.now()) / 1000));
+      setResultsTimeRemaining(remaining);
+      if (remaining === 0) clearInterval(resultsTimerRef.current);
+    }, 250);
+    return () => {
+      clearInterval(resultsTimerRef.current);
+      resultsDeadlineRef.current = null;
+    };
   }, [showYearResultsModal]);
-
-  useEffect(() => {
-    if (!showYearResultsModal || resultsTimeRemaining > 0) return;
-    confirmNextYear();
-  }, [resultsTimeRemaining, showYearResultsModal]);
 
   useEffect(() => {
     if (!socket) return;
@@ -279,21 +287,65 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   }, [socket]);
 
   const startRefusalTimer = useCallback(() => {
-    if (refusalIntervalRef.current) clearInterval(refusalIntervalRef.current);
-    refusalSubmittingRef.current = false;
-    refusalFinishedRef.current = false;
-    setRefusalSaving(false);
-    setRefusalError('');
-    setRefusalLeft(REFUSAL_DURATION);
-    setInRefusal(true);
-    stopGlobalTimer();
-    refusalIntervalRef.current = setInterval(() => {
-      setRefusalLeft(p => {
-        if (p <= 1) { clearInterval(refusalIntervalRef.current); refusalIntervalRef.current = null; return 0; }
-        return p - 1;
-      });
-    }, 1000);
-  }, [stopGlobalTimer]);
+    const activate = (deadline) => {
+      if (refusalIntervalRef.current) clearInterval(refusalIntervalRef.current);
+      refusalSubmittingRef.current = false;
+      refusalFinishedRef.current = false;
+      setRefusalSaving(false);
+      setRefusalError('');
+      refusalDeadlineRef.current = deadline;
+      setRefusalLeft(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+      setInRefusal(true);
+      setShowRefusalIntro(false);
+      setShowRefusalModal(true);
+      stopGlobalTimer();
+      if (player.sessionId && globalTimer.pendingRefusal) return;
+      refusalIntervalRef.current = setInterval(() => {
+        const remaining = Math.max(0, Math.ceil((refusalDeadlineRef.current - Date.now()) / 1000));
+        setRefusalLeft(remaining);
+        if (remaining === 0) {
+          clearInterval(refusalIntervalRef.current);
+          refusalIntervalRef.current = null;
+        }
+      }, 250);
+    };
+    if (!player.sessionId) {
+      activate(Date.now() + REFUSAL_DURATION * 1000);
+      return;
+    }
+    if (!socket?.connected) {
+      setRefusalError('Нет связи с сервером. Повторите после подключения.');
+      return;
+    }
+    setRefusalSaving(true);
+    socket.timeout(5000).emit('cell:refusal_begin', {}, (error, response) => {
+      if (error || !response?.ok) {
+        setRefusalSaving(false);
+        setRefusalError('Не удалось запустить отказ от участков. Повторите попытку.');
+        return;
+      }
+      const deadline = Date.now() + Math.max(0, response.deadlineAtMs - response.serverNowMs);
+      if (response.decision) {
+        setRefusalSaving(false);
+        setShowRefusalIntro(false);
+        if (globalYear === 3 && response.decision.exchange_status === 'pending') {
+          setShowPostRefusalModal(true);
+        } else if (globalYear === 3) {
+          setShowYearResultsModal(true);
+        } else if (globalYear === 5) {
+          setPostRefusalGeologyRef(Object.keys(useGameStore.getState().gridCells.owned)[0] || '');
+        }
+        return;
+      }
+      activate(deadline);
+    });
+  }, [stopGlobalTimer, player.sessionId, globalTimer.pendingRefusal, globalYear, socket]);
+
+  useEffect(() => {
+    if (!player.sessionId || !globalTimer.pendingRefusal || !refusalIntervalRef.current) return;
+    clearInterval(refusalIntervalRef.current);
+    refusalIntervalRef.current = null;
+  }, [player.sessionId, globalTimer.pendingRefusal]);
 
   const openRefusalIntro = useCallback(() => {
     stopGlobalTimer();
@@ -302,6 +354,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
 
   const stopRefusalTimer = useCallback(() => {
     if (refusalIntervalRef.current) { clearInterval(refusalIntervalRef.current); refusalIntervalRef.current = null; }
+    refusalDeadlineRef.current = null;
     setInRefusal(false);
   }, []);
 
@@ -359,6 +412,11 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
     setTimeout(() => setShowYearResultsModal(true), 200);
   }, [globalYear, openRefusalIntro]);
 
+  useEffect(() => {
+    if (player.sessionId || timeRemaining > 0 || inRefusal) return;
+    handleYearEnd();
+  }, [timeRemaining]);
+
   const doFinishYear = () => {
     stopGlobalTimer();
     setShowYearConfirm(false);
@@ -371,7 +429,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
     stopRefusalTimer();
     setShowRefusalModal(false);
     setRefusalRefs([]);
-  }, [stopRefusalTimer]);
+  }, [stopRefusalTimer, player.sessionId, socket?.connected]);
 
   const confirmNextYear = useCallback(() => {
     if (player.sessionId && !socket?.connected) {
@@ -416,6 +474,12 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
     }
   }, [globalYear, isOnline, socket, showPipelineModal, player.sessionId, setResultsYearEnd]);
 
+  useEffect(() => {
+    if (!showYearResultsModal || resultsTimeRemaining > 0) return;
+    if (player.sessionId && connectionStatus !== 'connected') return;
+    confirmNextYear();
+  }, [resultsTimeRemaining, showYearResultsModal, connectionStatus]);
+
 
   const _applyRefusalLocally = useCallback((refsToRemove, assignLocalScenarios = true) => {
     const st = useGameStore.getState();
@@ -455,7 +519,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
 
   const handleRefusalAccept = useCallback((refsToRemove = [], automatic = false) => {
     if (refusalSubmittingRef.current || refusalFinishedRef.current || !REFUSAL_YEARS.includes(globalYear)) return;
-    if (!automatic && (refusalLeft <= 0 || refsToRemove.length !== requiredRefusalCount)) return;
+    if (!automatic && (displayedRefusalLeft <= 0 || refsToRemove.length !== requiredRefusalCount)) return;
     refusalSubmittingRef.current = true;
     setRefusalSaving(true);
     setRefusalError('');
@@ -521,23 +585,26 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
         : refsToRemove;
       finish(released, ownedRefs.filter(ref => !released.includes(ref)));
     }
-  }, [socket, stopRefusalTimer, globalYear, refusalLeft, requiredRefusalCount, player.sessionId, _applyRefusalLocally]);
+  }, [socket, stopRefusalTimer, globalYear, displayedRefusalLeft, requiredRefusalCount, player.sessionId, _applyRefusalLocally]);
 
   useEffect(() => {
-    if (!inRefusal || !showRefusalModal || refusalLeft > 0) return;
+    if (!inRefusal || !showRefusalModal || displayedRefusalLeft > 0
+        || (player.sessionId && globalTimer.pendingRefusal)) return;
     const attempt = () => handleRefusalAccept([], true);
     attempt();
     const retry = setInterval(attempt, 2000);
     return () => clearInterval(retry);
-  }, [inRefusal, showRefusalModal, refusalLeft, handleRefusalAccept]);
+  }, [inRefusal, showRefusalModal, displayedRefusalLeft, player.sessionId, globalTimer.pendingRefusal, handleRefusalAccept]);
 
   const handleCompanyExchange = () => {
-    if (!exchangeMyRef || !exchangeCompanyRef) return;
+    if (!exchangeMyRef || !exchangeCompanyRef || exchangeSubmittingRef.current) return;
     setExchangeError('');
     if (player.sessionId && !socket?.connected) {
       setExchangeError('Нет связи с сервером. Подождите подключения и повторите обмен.');
       return;
     }
+    exchangeSubmittingRef.current = true;
+    setExchangeSaving(true);
     const st = useGameStore.getState();
     const newOwned = { ...st.gridCells.owned };
     const newAll   = { ...st.gridCells.allTeams };
@@ -546,14 +613,14 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
     delete newOwned[exchangeMyRef];
     delete newAll[exchangeMyRef];
 
-    // Получаем ЛУ компании — сценарий уже был сгенерирован заранее в cellScenarios.
-    // Если по какой-то причине сценария нет — создаём запасной вариант.
+    // В сетевой игре сценарий приходит только от сервера.
     const existingScenario = st.cellScenarios[exchangeCompanyRef];
-    const companyScenario = existingScenario ?? {
+    const companyScenario = player.sessionId ? null : {
+      ...existingScenario,
       workId: '1pr',
-      srrWorkId: Math.random() < 0.5 ? 'srr_2d' : 'srr_3d',
-      rank: Math.ceil(Math.random() * 3),
-      year: globalYear,
+      srrWorkId: 'srr_3d',
+      rank: existingScenario?.rank ?? Math.ceil(Math.random() * 3),
+      year: existingScenario?.year ?? globalYear,
       isCompanyCell: true,
     };
 
@@ -571,24 +638,21 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
       ownedByTeamName: player.teamName,
     };
 
-    // Работы, выполненные компанией: 1ПО + СРР 2Д|3Д (оба всегда гарантированы)
-    const companyCompletedWorks = [companyScenario.workId];
-    if (companyScenario.srrWorkId) companyCompletedWorks.push(companyScenario.srrWorkId);
-
-    // Обновляем cellScenarios только если сценария не было (fallback)
-    const cellScenariosUpdate = existingScenario
-      ? {}
-      : { cellScenarios: { ...st.cellScenarios, [exchangeCompanyRef]: companyScenario } };
+    // Приводим прежний сценарий 2D к условиям переданного участка.
+    const cellScenariosUpdate = player.sessionId ? {} : {
+      cellScenarios: { ...st.cellScenarios, [exchangeCompanyRef]: companyScenario },
+    };
 
     // Инициализируем прогресс НИР для ячейки компании: колонки заблокированы
     const existingProgress = st.research.progressByLU[exchangeCompanyRef] || defaultProgress();
-    const companyProgress = {
-      ...existingProgress,
-      blockedColumns: [...new Set([...(existingProgress.blockedColumns || []), ...companyCompletedWorks])],
-      companyCompletedWorks,
-    };
+    const companyProgress = applyCompanyPlotProgress(
+      { progressByLU: { [exchangeCompanyRef]: existingProgress } },
+      { [exchangeCompanyRef]: newOwned[exchangeCompanyRef] },
+    ).progressByLU[exchangeCompanyRef];
 
     const commitExchange = () => {
+      exchangeSubmittingRef.current = false;
+      setExchangeSaving(false);
       useGameStore.setState(current => ({
         gridCells: player.sessionId ? current.gridCells : { owned: newOwned, allTeams: newAll },
         licenseUnits: { ...current.licenseUnits,
@@ -600,7 +664,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
             [exchangeCompanyRef]: companyProgress,
           },
         },
-        ...(!player.sessionId ? cellScenariosUpdate : {}),
+        ...cellScenariosUpdate,
       }));
       if (activeLU?.cellRef === exchangeMyRef) setActiveLU(null);
       setSelectedLUs(p => p.filter(id => id !== exchangeMyRef));
@@ -608,18 +672,45 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
       setExchangeCompanyRef(null);
       setShowCompanyExchangeModal(false);
       goToNextYear();
-      setTimeout(() => setShowYearResultsModal(true), 200);
+      if (useGameStore.getState().game.currentYear === 3) {
+        setTimeout(() => setShowYearResultsModal(true), 200);
+      }
     };
 
     if (player.sessionId) {
       socket.timeout(10000).emit('cell:company_exchange', {
         releaseRef: exchangeMyRef,
         acquireRef: exchangeCompanyRef,
-        scenario: companyScenario,
-        completedWorks: companyCompletedWorks,
       }, (error, response) => {
         if (error || !response?.ok) {
-          setExchangeError(response?.error || 'Обмен не выполнен. Проверьте соединение и повторите попытку.');
+          if (!socket.connected) {
+            exchangeSubmittingRef.current = false;
+            setExchangeSaving(false);
+            setExchangeError('Связь прервалась. После подключения проверим результат обмена.');
+            return;
+          }
+          socket.timeout(5000).emit('cell:company_exchange_status', {}, (statusError, status) => {
+            if (!statusError && status?.ok && status.decision?.exchange_status === 'accepted'
+                && status.decision.release_ref === exchangeMyRef
+                && status.decision.acquire_ref === exchangeCompanyRef) {
+              socket.emit('request_full_state');
+              commitExchange();
+              return;
+            }
+            if (!statusError && status?.ok && status.decision
+                && status.decision.exchange_status !== 'pending') {
+              socket.emit('request_full_state');
+              exchangeSubmittingRef.current = false;
+              setExchangeSaving(false);
+              setShowCompanyExchangeModal(false);
+              goToNextYear();
+              if (useGameStore.getState().game.currentYear === 3) setShowYearResultsModal(true);
+              return;
+            }
+            exchangeSubmittingRef.current = false;
+            setExchangeSaving(false);
+            setExchangeError(response?.error || 'Обмен не подтверждён сервером. Проверьте соединение и повторите попытку.');
+          });
           return;
         }
         commitExchange();
@@ -629,8 +720,79 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
     }
   };
 
+  const handleExchangeDecline = () => {
+    if (exchangeSubmittingRef.current) return;
+    const finish = () => {
+      exchangeSubmittingRef.current = false;
+      setExchangeSaving(false);
+      setShowPostRefusalModal(false);
+      setShowCompanyExchangeModal(false);
+      setExchangeError('');
+      goToNextYear();
+      if (useGameStore.getState().game.currentYear === 3) {
+        setTimeout(() => setShowYearResultsModal(true), 200);
+      }
+    };
+    if (!player.sessionId) { finish(); return; }
+    if (!socket?.connected) {
+      setExchangeError('Нет связи с сервером. Повторите после подключения.');
+      return;
+    }
+    exchangeSubmittingRef.current = true;
+    setExchangeSaving(true);
+    socket.timeout(5000).emit('cell:company_exchange_decline', {}, (error, response) => {
+      if (!error && response?.ok) { finish(); return; }
+      if (!socket.connected) {
+        exchangeSubmittingRef.current = false;
+        setExchangeSaving(false);
+        setExchangeError('Связь прервалась. После подключения проверим результат.');
+        return;
+      }
+      socket.timeout(5000).emit('cell:company_exchange_status', {}, (statusError, status) => {
+        if (!statusError && status?.decision?.exchange_status === 'declined') { finish(); return; }
+        if (!statusError && status?.decision?.exchange_status === 'accepted') {
+          socket.emit('request_full_state');
+          finish();
+          return;
+        }
+        exchangeSubmittingRef.current = false;
+        setExchangeSaving(false);
+        setExchangeError(response?.error || 'Не удалось сохранить решение. Повторите попытку.');
+      });
+    });
+  };
+
+  useEffect(() => {
+    if (!companyExchangeRecovery || globalYear !== 3) return;
+    const frame = window.requestAnimationFrame(() => {
+      useGameStore.setState({ companyExchangeRecovery: null });
+      setShowRefusalIntro(false);
+      setShowRefusalModal(false);
+      setShowCompanyExchangeModal(false);
+      if (companyExchangeRecovery === 'pending') {
+        setShowPostRefusalModal(true);
+      } else {
+        setShowPostRefusalModal(false);
+        goToNextYear();
+        setShowYearResultsModal(true);
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [companyExchangeRecovery, globalYear, goToNextYear]);
+
+  useEffect(() => {
+    if (postRefusalGeologyRecoveryRef === null || globalYear !== 5) return;
+    const frame = window.requestAnimationFrame(() => {
+      useGameStore.setState({ postRefusalGeologyRecoveryRef: null });
+      setShowRefusalIntro(false);
+      setShowRefusalModal(false);
+      setPostRefusalGeologyRef(postRefusalGeologyRecoveryRef);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [postRefusalGeologyRecoveryRef, globalYear]);
+
   const toggleRefusalRef = (cellRef) => {
-    if (refusalLeft <= 0 || refusalSaving) return;
+    if (displayedRefusalLeft <= 0 || refusalSaving) return;
     const keep = globalYear === 5 ? 1 : 2;
     const maxRefusal = Math.max(0, Object.keys(useGameStore.getState().gridCells.owned).length - keep);
     setRefusalRefs(prev => {
@@ -674,7 +836,11 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
     }
     const prog = getProgress(luId);
     if ((prog.blockedColumns || []).includes(colId))
-      return { ok: false, reason: 'Заблокирован (события ≥ 0 в прошлом)' };
+      return { ok: false, reason: prog.companyCompletedWorks?.includes(colId)
+        ? 'Уже выполнено нефтяной компанией'
+        : prog.companyCompletedWorks && colId === 'srr_2d'
+          ? 'СРР 3D уже выполнены нефтяной компанией'
+          : 'Заблокирован (события ≥ 0 в прошлом)' };
     const chosenThisYear = prog.columnsByYear?.[globalYear];
     if (chosenThisYear && chosenThisYear !== colId) {
       const lw = MOBILIZATION_WORKS.find(w => w.id === chosenThisYear);
@@ -718,10 +884,10 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   }, [getProgress, globalYear]);
   const selectionHasPurchases = hasResearchPurchasesForSelection(research, globalYear, selectedLUs);
 
-
   const resetSelection = () => updateSelectionDraft(() => ({
     selectedLUs: [], selectedCol: null, activeLURef: null,
   }));
+
 
   const toggleLU = (lu) => {
     if (confirmPending || selectionHasPurchases) return;
@@ -800,10 +966,10 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
       needsMob, cost, year: globalYear,
     }));
 
-    const applyPurchase = (serverBudget) => {
+    const applyPurchase = (serverBudget, chargedPurchases = purchases) => {
       useGameStore.setState(st => {
         const progressByLU = { ...st.research.progressByLU };
-        breakdown.forEach(({ luId, needsMob, cost }) => {
+        chargedPurchases.forEach(({ luId, needsMob, cost }) => {
           const progress = progressByLU[luId] || defaultProgress();
           if (progress.purchasedCells?.[cellKey]) return;
           const rate = work.successRates[mob.id] || 0;
@@ -835,12 +1001,24 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
       purchasePendingRef.current = false;
       setPurchasePending(false);
       if (error || !response?.ok) {
-        setPurchaseError(error ? 'Не удалось подтвердить покупку. Повторите попытку.' : response?.error || 'Не удалось списать бюджет');
+        const staleState = ['RESEARCH_COLUMN_ALREADY_SELECTED', 'RESEARCH_ALREADY_FINISHED', 'RESEARCH_ALREADY_SUCCESSFUL', 'RESEARCH_PHASE_MISMATCH']
+          .includes(response?.error);
+        if (staleState) socket.emit('request_full_state');
+        setPurchaseError(error ? 'Не удалось подтвердить покупку. Повторите попытку.'
+          : response?.error === 'RESEARCH_ALREADY_SUCCESSFUL' ? 'Этот вид работ уже успешно выполнен на участке и повторно недоступен.'
+          : staleState ? 'Состояние исследований изменилось. Данные обновляются — повторите действие после синхронизации.'
+            : response?.error === 'INSUFFICIENT_FUNDS' ? 'Недостаточно средств для покупки.'
+              : response?.error || 'Не удалось списать бюджет');
         return;
       }
-      applyPurchase(response.newBudget);
-      breakdown.forEach(({ luId }) =>
+      const chargedPurchases = response.charges || purchases;
+      applyPurchase(response.newBudget, chargedPurchases);
+      chargedPurchases.forEach(({ luId }) =>
         persistResearchProgress(luId, useGameStore.getState().research.progressByLU[luId]));
+      if (chargedPurchases.length !== purchases.length
+          || chargedPurchases.some((charge, index) => charge.cost !== purchases[index]?.cost)) {
+        socket.emit('request_full_state');
+      }
     });
   };
 
@@ -1054,7 +1232,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
       {inRefusal
         ? <GlobalTimer
             label="Время на решение"
-            valueOverride={fmt(refusalLeft)}
+            valueOverride={fmt(displayedRefusalLeft)}
             subtitleOverride={`Отказ от участка (год ${globalYear})`}
             forceWarning
           />
@@ -1130,9 +1308,12 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
                       </div>
                     )}
                     {nirCount > 0 && <div className={styles.luCardNir}>{nirCount} НИР куплено</div>}
-                    {blocked.length > 0 && (
+                    {prog.companyCompletedWorks?.length > 0 && (
+                      <div className={styles.luCardNir}>Компания выполнила: СРР 3D, 1ПО</div>
+                    )}
+                    {blocked.some(c => !prog.companyCompletedWorks?.includes(c) && !(prog.companyCompletedWorks && c === 'srr_2d')) && (
                       <div className={styles.luCardBlocked} style={{ color: inGroup ? 'rgba(255,255,255,.6)' : '#999' }}>
-                        Заблок.: {blocked.map(c => MOBILIZATION_WORKS.find(w => w.id === c)?.name || c).join(', ')}
+                        Заблок.: {blocked.filter(c => !prog.companyCompletedWorks?.includes(c) && !(prog.companyCompletedWorks && c === 'srr_2d')).map(c => MOBILIZATION_WORKS.find(w => w.id === c)?.name || c).join(', ')}
                       </div>
                     )}
                   </div>
@@ -1313,7 +1494,6 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
                   const blockedCount = multiMode
                     ? selectedLUs.filter(id => (getProgress(id).blockedColumns || []).includes(mob.id)).length
                     : 0;
-                  const allBlocked = multiMode && selectedLUs.length > 0 && blockedCount === selectedLUs.length;
                   const validCount = multiMode
                     ? selectedLUs.filter(id => colStatus(mob.id, id).ok).length
                     : 0;
@@ -1410,6 +1590,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
                     const blockedMe = activeLU && !multiMode && !boughtByMe
                       ? (getProgress(activeLU.cellRef).blockedColumns || []).includes(mob.id)
                       : false;
+                    const companyDoneMe = blockedMe && getProgress(activeLU.cellRef).companyCompletedWorks?.includes(mob.id);
                     const repeatMe = activeLU && !multiMode && !blockedMe && !boughtByMe
                       ? Object.values(getProgress(activeLU.cellRef).columnsByYear || {}).includes(mob.id)
                       : false;
@@ -1452,12 +1633,14 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
                           cursor: clickable ? 'pointer' : 'not-allowed',
                           outline: isSelCol && !colNoneValid ? '2px solid rgba(255,152,0,.4)' : 'none',
                           outlineOffset: '-2px',
-                          opacity: (blockedMe || colNoneValid) ? 0.35 : 1,
+                          opacity: (blockedMe || colNoneValid) && !companyDoneMe ? 0.35 : 1,
                         }}
                         title={
                           boughtByMe ? `Куплено: +${displayRate}%`
                             : someBought ? `Частично куплено: +${displayRate}%`
-                              : blockedMe ? 'Заблокирован'
+                              : companyDoneMe ? 'Уже выполнено нефтяной компанией'
+                                : blockedMe ? (getProgress(activeLU.cellRef).companyCompletedWorks && mob.id === 'srr_2d'
+                                  ? 'Недоступно: СРР 3D уже выполнены компанией' : 'Заблокирован')
                                 : colNoneValid ? 'Недоступен для выбранных участков'
                                   : repeatMe ? '↺ Доступен повторно'
                                     : canClickMulti ? `Купить для ${validLUsForSel.length} уч.`
@@ -1469,7 +1652,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
                         ) : someBought ? (
                           <div className={styles.cellPurchased} style={{ opacity: 0.6 }}><span className={styles.cellRate}>~{displayRate}%</span></div>
                         ) : blockedMe || colNoneValid ? (
-                          <div className={styles.cellUnavailable}><span className={styles.cellLockIcon}>✕</span></div>
+                          <div className={styles.cellUnavailable}><span className={styles.cellLockIcon}>{companyDoneMe ? '✓' : '✕'}</span></div>
                         ) : repeatMe ? (
                           <div className={styles.cellAvailable}><span className={styles.cellHiddenRate}>↺</span><span className={styles.cellHoverInfo}>Повтор</span></div>
                         ) : (
@@ -1679,12 +1862,11 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
                 <p>Нефтепровод уже строится. Точка сдачи нефти в него будет вблизи центральной части участков крупной компании-недропользователя. Учитывайте также информацию, полученную о нефтепроводе ранее.</p>
               )}
             </div>
+            {refusalError && <p role="alert" style={{ color: '#c62828', textAlign: 'center' }}>{refusalError}</p>}
             <div className={styles.modalActions}>
               <button className={styles.purchaseModalBtn} onClick={() => {
-                setShowRefusalIntro(false);
                 startRefusalTimer();
-                setShowRefusalModal(true);
-              }}>Выбрать участки</button>
+              }} disabled={refusalSaving}>{refusalSaving ? 'Подключаем таймер…' : 'Выбрать участки'}</button>
             </div>
           </div>
         </div>
@@ -1696,9 +1878,9 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
             <h3 style={{ textAlign: 'center', color: '#e65100' }}>Отказ от лицензионных участков</h3>
             <div className={styles.modalInfo}>
               <div style={{ textAlign: 'center', padding: '4px 12px', background: '#fff3e0', borderRadius: 8, border: '2px solid #ff9800', margin: 0 }}>
-                <span style={{ fontWeight: 700, fontSize: '1.1rem', color: '#e65100' }}>Время: {fmt(refusalLeft)}</span>
+                <span style={{ fontWeight: 700, fontSize: '1.1rem', color: '#e65100' }}>Время: {fmt(displayedRefusalLeft)}</span>
               </div>
-              {refusalLeft <= 0 && <p style={{ textAlign: 'center', margin: 0 }}>Время истекло. Участки для отказа выбираются автоматически.</p>}
+              {displayedRefusalLeft <= 0 && <p style={{ textAlign: 'center', margin: 0 }}>Время истекло. Участки для отказа выбираются автоматически.</p>}
               {refusalSaving && <p style={{ textAlign: 'center', margin: 0 }}>Сохраняем отказ от участков…</p>}
               {refusalError && <p role="alert" style={{ textAlign: 'center', color: '#c62828', margin: 0 }}>{refusalError}</p>}
               {globalYear === 5 ? (
@@ -1723,8 +1905,8 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
               <button
                 className={styles.purchaseModalBtn}
                 onClick={() => handleRefusalAccept(refusalRefs)}
-                disabled={refusalSaving || refusalLeft <= 0 || refusalRefs.length !== requiredRefusalCount}
-                style={{ background: !refusalSaving && refusalLeft > 0 && refusalRefs.length === requiredRefusalCount ? '#e65100' : '#bbb', cursor: !refusalSaving && refusalLeft > 0 && refusalRefs.length === requiredRefusalCount ? 'pointer' : 'not-allowed' }}
+                disabled={refusalSaving || displayedRefusalLeft <= 0 || refusalRefs.length !== requiredRefusalCount}
+                style={{ background: !refusalSaving && displayedRefusalLeft > 0 && refusalRefs.length === requiredRefusalCount ? '#e65100' : '#bbb', cursor: !refusalSaving && displayedRefusalLeft > 0 && refusalRefs.length === requiredRefusalCount ? 'pointer' : 'not-allowed' }}
               >
                 {refusalRefs.length === requiredRefusalCount
                   ? `Отказаться от: ${refusalRefs.map(displayCellRef).join(', ')}`
@@ -1765,10 +1947,12 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
                 Материнская компания предлагает бесплатно взять 1 участок в обмен на 1 ваш участок. Вы можете согласиться или отказаться и продолжить с текущими участками.
               </p>
             </div>
+            {exchangeError && <p role="alert" style={{ color: '#c62828', textAlign: 'center' }}>{exchangeError}</p>}
             <div className={styles.modalActions}>
               <button
                 className={styles.purchaseModalBtn}
                 style={{ background: '#1565c0' }}
+                disabled={exchangeSaving}
                 onClick={() => {
                   setShowPostRefusalModal(false);
                   setExchangeMyRef(null);
@@ -1780,13 +1964,10 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
               </button>
               <button
                 className={styles.cancelModalBtn}
-                onClick={() => {
-                  setShowPostRefusalModal(false);
-                  goToNextYear();
-                  setTimeout(() => setShowYearResultsModal(true), 200);
-                }}
+                disabled={exchangeSaving}
+                onClick={handleExchangeDecline}
               >
-                Отказаться, продолжить
+                {exchangeSaving ? 'Сохраняем решение…' : 'Отказаться, продолжить'}
               </button>
             </div>
           </div>
@@ -1806,11 +1987,11 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
                 mode="exchange"
                 ownedCells={gridCells.owned}
                 allTeamsCells={gridCells.allTeams}
-                companyCells={BLOCKED_CELLS.company.filter(ref => !!cellScenarios[ref])}
+                companyCells={BLOCKED_CELLS.company}
                 selectedMyRef={exchangeMyRef}
                 selectedCompanyRef={exchangeCompanyRef}
-                onSelectMy={setExchangeMyRef}
-                onSelectCompany={setExchangeCompanyRef}
+                onSelectMy={exchangeSaving ? undefined : setExchangeMyRef}
+                onSelectCompany={exchangeSaving ? undefined : setExchangeCompanyRef}
                 sceneImages={sceneImages}
               />
             </div>
@@ -1819,26 +2000,21 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
             <div className={styles.modalActions}>
               <button
                 className={styles.purchaseModalBtn}
-                disabled={!exchangeMyRef || !exchangeCompanyRef}
+                disabled={exchangeSaving || !exchangeMyRef || !exchangeCompanyRef}
                 style={{
                   background: exchangeMyRef && exchangeCompanyRef ? '#1565c0' : '#bbb',
                   cursor: exchangeMyRef && exchangeCompanyRef ? 'pointer' : 'not-allowed',
                 }}
                 onClick={handleCompanyExchange}
               >
-                {exchangeMyRef && exchangeCompanyRef
+                {exchangeSaving ? 'Сохраняем обмен…' : exchangeMyRef && exchangeCompanyRef
                   ? `Обменять ${displayCellRef(exchangeMyRef)} → ${displayCellRef(exchangeCompanyRef)}`
                   : 'Выберите оба участка'}
               </button>
               <button
                 className={styles.cancelModalBtn}
-                onClick={() => {
-                  setShowCompanyExchangeModal(false);
-                  setExchangeMyRef(null);
-                  setExchangeCompanyRef(null);
-                  goToNextYear();
-                  setTimeout(() => setShowYearResultsModal(true), 200);
-                }}
+                disabled={exchangeSaving}
+                onClick={handleExchangeDecline}
               >
                 Отказаться от обмена
               </button>

@@ -59,6 +59,7 @@ export function connectSocket(token, sessionId, callbacks = {}) {
   _socket.on('session:finished',  callbacks.onSessionFinished  || (() => {}));
   _socket.on('refusal:started',   callbacks.onRefusalStarted   || (() => {}));
   _socket.on('refusal:required',  callbacks.onRefusalRequired  || (() => {}));
+  _socket.on('company_exchange:required', callbacks.onCompanyExchangeRequired || (() => {}));
   _socket.on('refusal:expired',   callbacks.onRefusalExpired   || (() => {}));
   _socket.on('refusal:completed', callbacks.onRefusalCompleted || (() => {}));
   _socket.on('game:over',         callbacks.onGameOver         || (() => {}));

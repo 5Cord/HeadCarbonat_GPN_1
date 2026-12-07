@@ -1,6 +1,6 @@
 // sceneUtils.js — утилиты для сценарных карточек ResultsPanel
 import sceneDescData from '../assets/scene/sceneDesc.json';
-import { FIELD_WORK_BLOCKS } from '../FieldWork/Fieldworkdata.js';
+import { FIELD_WORK_BLOCKS, LEGACY_5GS_BLOCK } from '../FieldWork/Fieldworkdata.js';
 
 // Предзагружаем все изображения сценариев через Vite glob
 const sceneImages = import.meta.glob(
@@ -173,7 +173,7 @@ export const getLastSuccessfulSceneImage = (cellRef, fwData, events, currentYear
 
     // Итерируем FIELD_WORK_BLOCKS в том же порядке, что и TABLE_COLUMNS в ResultsPanel.
     // Берём только те work-типы, по которым есть реальные выборы пользователя.
-    for (const block of FIELD_WORK_BLOCKS) {
+    for (const block of [...FIELD_WORK_BLOCKS, LEGACY_5GS_BLOCK]) {
       if (!WORK_SCENE_MAP[block.mobWorkId]) continue;
       if (sels && !block.cards.some(c => sels[c.cardId] != null)) continue;
       const img = resolveSceneImage(scenario, block.mobWorkId, avgRank, 'к');

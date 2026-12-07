@@ -91,8 +91,12 @@ export const generateEventLine = (successRate, excludeIds = new Set(), playerTyp
 
   // ── Фильтрация по типу игроков ────────────────────────────────────────────
   const isPro = playerType === 'professional' || playerType === 'professionals';
+  const isMixed = playerType === 'mixed';
   let difficultyPool;
-  if (isPro) {
+  if (isMixed) {
+    // Смешанный режим: вопросы всех трёх уровней сложности.
+    difficultyPool = OPPORTUNITY_QUESTIONS.filter(q => q.points >= 1 && q.points <= 3);
+  } else if (isPro) {
     // Профессионалы: только сложность 2 и 3
     difficultyPool = OPPORTUNITY_QUESTIONS.filter(q => q.points >= 2);
   } else {

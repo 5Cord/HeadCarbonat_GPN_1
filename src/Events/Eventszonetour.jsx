@@ -10,6 +10,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import './Eventszonetour.css';
+import { listenForInstructionReplay } from '../instructionReplay';
 
 const TOUR_KEY = 'eventsZone_tourDone';
 
@@ -302,6 +303,10 @@ function Arrow({ placement }) {
 export default function EventsZoneTour({ globalYear, onDone }) {
   const [step, setStep]               = useState(0);
   const [visible, setVisible]         = useState(false);
+  useEffect(() => listenForInstructionReplay('events', () => {
+    setStep(0);
+    setVisible(true);
+  }), []);
   const [rect, setRect]               = useState(null);
   const [scrollReady, setScrollReady] = useState(true);
   const tooltipRef                    = useRef(null);

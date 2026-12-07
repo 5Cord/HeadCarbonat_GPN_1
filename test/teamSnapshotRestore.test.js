@@ -1,6 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { restoreSavedTeamState, restoreLiveTeamState, restoreFieldWorkRows, restoreStageProgress } from '../src/teamSnapshotRestore.js';
+import { restoreSavedTeamState, restoreLiveTeamState, restoreFieldWorkRows, restoreStageProgress, reconcileResearchPurchases } from '../src/teamSnapshotRestore.js';
+
+test('server purchases repair stale team research totals and work lists', () => {
+  const research = { progressByLU: { A2: {
+    purchasedWorksByYear: { 3: [{ id: 'rw1-srr', baseCost: 5 }] },
+    purchasedCellsByYear: { 3: { 'rw1-srr': { id: 'rw1-srr' } } },
+    spentByYear: { 3: 5 }, totalSpent: 5,
+  } } };
+  const purchases = [
+    { lu_id: 'A2', year: 3, work_id: 'rw1', mob_id: 'srr', work_name: 'Работа 1', mob_name: 'СРР', cost: 505 },
+    { lu_id: 'A2', year: 3, work_id: 'rw2', mob_id: 'srr', work_name: 'Работа 2', mob_name: 'СРР', cost: 10 },
+  ];
+  const restored = reconcileResearchPurchases(research, purchases, 4).progressByLU.A2;
+  assert.equal(restored.totalSpent, 515);
+  assert.equal(restored.spentByYear[3], 515);
+  assert.equal(restored.purchasedWorksByYear[3].length, 2);
+  assert.deepEqual(restored.purchasedCells, {});
+  assert.equal(research.progressByLU.A2.totalSpent, 5);
+});
 
 const state = () => ({
   research: { progressByLU: { A2: { completedYears: [2] } }, selectionDraft: null },

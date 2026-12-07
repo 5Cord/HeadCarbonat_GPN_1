@@ -10,6 +10,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import './Fieldworkpaneltour.css';
+import { listenForInstructionReplay } from '../instructionReplay';
 
 const TOUR_KEY = 'fieldWorkPanel_tourDone';
 
@@ -269,6 +270,10 @@ function Arrow({ placement }) {
 export default function FieldWorkPanelTour({ globalYear, onDone }) {
   const [step, setStep] = useState(0);
   const [visible, setVisible] = useState(false);
+  useEffect(() => listenForInstructionReplay('field_work', () => {
+    setStep(0);
+    setVisible(true);
+  }), []);
   const [rect, setRect] = useState(null);
   const [scrollReady, setScrollReady] = useState(true);
   const tooltipRef = useRef(null);

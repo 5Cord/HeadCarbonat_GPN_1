@@ -2,6 +2,7 @@
 import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
 import { BLOCKED_CELLS } from '../src/RegionMap/blockedCells';
+import { resetEventCardsForNewYearState } from '../src/Events/eventYearState';
 
 export const BUDGET_CONFIG = {
   STUDENT: 99999,
@@ -191,6 +192,8 @@ const useGameStore = create(
 
         navigateToResearch: false,
         navigateToRefusal: false,
+        companyExchangeRecovery: null,
+        postRefusalGeologyRecoveryRef: null,
         triggerRefusal: false,
         showRegionMapBanner: false,
         yearEndToast: false,
@@ -216,25 +219,25 @@ const useGameStore = create(
         // ── Таймер: методы ────────────────────────────────────────────────────
 
         startGlobalTimer: () => {
-          set((state) => ({
+          set((state) => state.player.sessionId ? state : ({
             globalTimer: { ...state.globalTimer, isRunning: true, isPaused: false },
           }));
         },
 
         stopGlobalTimer: () => {
-          set((state) => ({
+          set((state) => state.player.sessionId ? state : ({
             globalTimer: { ...state.globalTimer, isRunning: false },
           }));
         },
 
         pauseGlobalTimer: () => {
-          set((state) => ({
+          set((state) => state.player.sessionId ? state : ({
             globalTimer: { ...state.globalTimer, isPaused: true },
           }));
         },
 
         resumeGlobalTimer: () => {
-          set((state) => ({
+          set((state) => state.player.sessionId ? state : ({
             globalTimer: { ...state.globalTimer, isPaused: false },
           }));
         },
@@ -452,40 +455,8 @@ const useGameStore = create(
 
         resetEventCardsForNewYear: (nextYear) => {
           set((state) => {
-            const prevYear = nextYear - 1;
-            const currentEvents = state.events;
-            if (currentEvents.historyByYear?.[prevYear]) return state;
-            const historyEntry = {
-              linesByLU: { ...currentEvents.linesByLU },
-              revealedCards: { ...currentEvents.revealedCards },
-              lineScores: { ...currentEvents.lineScores },
-              skippedLines: { ...currentEvents.skippedLines },
-              totalMoneySpent: currentEvents.totalMoneySpent || 0,
-            };
-            const yearlyStats = { ...state.events.yearlyStats };
-            yearlyStats[prevYear] = yearlyStats[prevYear] || {};
-            Object.keys(currentEvents.lineScores).forEach(luId => {
-              yearlyStats[prevYear][luId] = { score: currentEvents.lineScores[luId] || 0 };
-            });
-            return {
-              events: {
-                ...currentEvents,
-                linesByLU: {},
-                revealedCards: {},
-                lineScores: {},
-                skippedLines: {},
-                isCompleted: false,
-                totalMoneySpent: 0,
-                historyByYear: {
-                  ...(currentEvents.historyByYear || {}),
-                  [prevYear]: historyEntry,
-                },
-                yearlyStats,
-                sessionUsedCardIds: currentEvents.sessionUsedCardIds || [],
-                sessionUsedTopics: currentEvents.sessionUsedTopics || {},
-                ui: { year: nextYear, activeLUId: null, openCard: null, selectedAnswers: [], flippedCards: [], cancelSource: null },
-              },
-            };
+            const events = resetEventCardsForNewYearState(state.events, nextYear);
+            return events === state.events ? state : { events };
           });
         },
 
@@ -540,7 +511,9 @@ const useGameStore = create(
         },
 
         setTeam: (teamData) => {
-          const budget = teamData.experienceLevel === 'student'
+          const budget = Number.isFinite(Number(teamData.budget)) && teamData.budget != null
+            ? Number(teamData.budget)
+            : teamData.experienceLevel === 'student' || teamData.experienceLevel === 'students'
             ? BUDGET_CONFIG.STUDENT
             : BUDGET_CONFIG.PROFESSIONAL;
           set({
@@ -1003,13 +976,13 @@ const useGameStore = create(
 
           // ── Сценарии материнской компании: ~70% случайных, назначаем один раз ────
           const COMPANY_REFS = BLOCKED_CELLS.company;
-          const COMPANY_WORK_POOL = ['srr_2d', 'srr_3d', '1pr'];
           const companyCount = Math.max(1, Math.round(COMPANY_REFS.length * 0.7));
           const companySubset = [...COMPANY_REFS].sort(() => Math.random() - 0.5).slice(0, companyCount);
           companySubset.forEach(ref => {
             if (!existing[ref]) {
               updated[ref] = {
-                workId: COMPANY_WORK_POOL[Math.floor(Math.random() * COMPANY_WORK_POOL.length)],
+                workId: '1pr',
+                srrWorkId: 'srr_3d',
                 rank: Math.ceil(Math.random() * 3),
                 year,
                 isCompanyCell: true,
@@ -1062,6 +1035,8 @@ const useGameStore = create(
             cellScenariosProcessedYear: 0,
             results: { cardsByLU: {}, finalScore: 0, yearEnd: null },
             triggerRefusal: false,
+            companyExchangeRecovery: null,
+            postRefusalGeologyRecoveryRef: null,
             showRegionMapBanner: false,
             globalTimer: {
               currentYear: 1,

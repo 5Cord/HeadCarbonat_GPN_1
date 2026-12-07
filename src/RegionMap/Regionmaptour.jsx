@@ -9,6 +9,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import './Regionmaptour.css';
+import { listenForInstructionReplay } from '../instructionReplay';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ШАГИ ТУРА
@@ -250,6 +251,10 @@ export default function RegionMapTour({ onDone, maxLUs = 5 }) {
 
   const [step, setStep] = useState(0);
   const [visible, setVisible] = useState(false);
+  useEffect(() => listenForInstructionReplay('region_map', () => {
+    setStep(0);
+    setVisible(true);
+  }), []);
   const [rect, setRect] = useState(null);
   const [animating, setAnimating] = useState(false);
   const rafRef = useRef(null);

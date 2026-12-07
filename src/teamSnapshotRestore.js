@@ -1,8 +1,9 @@
+import { hasStaleActiveEventYear } from './Events/eventYearState.js';
+
 export const restoreSavedTeamState = (state, saved, currentYear) => {
   if (!saved) return {};
   const sameYear = saved.year == null || currentYear == null || Number(saved.year) === Number(currentYear);
-  const sameEventYear = sameYear && (currentYear == null || Object.values(saved.events?.linesByLU || {})
-    .every(line => line?.year == null || Number(line.year) === Number(currentYear)));
+  const sameEventYear = sameYear && (currentYear == null || !hasStaleActiveEventYear(saved.events, currentYear));
   const events = { ...state.events, ...saved.events };
   const fieldWork = { ...state.fieldWork, ...saved.fieldWork };
   const research = { ...state.research, ...saved.research };
@@ -88,6 +89,55 @@ export const restoreFieldWorkRows = (fieldWork, rows) => {
     totalSpent: Math.max(Number(fieldWork.totalSpent) || 0,
       Object.values(totalSpentByYear).reduce((sum, cost) => sum + (Number(cost) || 0), 0)),
   };
+};
+
+// The server's purchase ledger wins over an older browser snapshot. In
+// particular, a teammate can save a progress snapshot before receiving all
+// purchases made by the other player.
+export const reconcileResearchPurchases = (research, purchaseRows, currentYear) => {
+  if (!purchaseRows?.length) return research;
+  const rowsByLU = new Map();
+  for (const row of purchaseRows) {
+    if (!rowsByLU.has(row.lu_id)) rowsByLU.set(row.lu_id, new Map());
+    const byYear = rowsByLU.get(row.lu_id);
+    const year = Number(row.year);
+    if (!byYear.has(year)) byYear.set(year, []);
+    byYear.get(year).push(row);
+  }
+
+  const progressByLU = { ...(research.progressByLU || {}) };
+  for (const [luId, byYear] of rowsByLU) {
+    const progress = progressByLU[luId] || {};
+    const purchasedWorksByYear = {};
+    const purchasedCellsByYear = {};
+    const spentByYear = {};
+    for (const [year, rows] of byYear) {
+      const existing = progress.purchasedWorksByYear?.[year] || [];
+      const cells = progress.purchasedCellsByYear?.[year] || {};
+      const works = rows.map(row => {
+        const id = `${row.work_id}-${row.mob_id}`;
+        const old = existing.find(work => (typeof work === 'string' ? work : work.id) === id) || cells[id] || {};
+        return {
+          ...(typeof old === 'object' ? old : {}), id,
+          name: `${row.work_name} | ${row.mob_name}`,
+          baseCost: Number(row.cost) || 0,
+          workType: row.work_id,
+          mobilizationType: row.mob_id,
+          metadata: { ...(old.metadata || {}), cellKey: id, year },
+        };
+      });
+      purchasedWorksByYear[year] = works;
+      purchasedCellsByYear[year] = Object.fromEntries(works.map(work => [work.id, work]));
+      spentByYear[year] = works.reduce((sum, work) => sum + work.baseCost, 0);
+    }
+    progressByLU[luId] = {
+      ...progress, purchasedWorksByYear, purchasedCellsByYear, spentByYear,
+      purchasedWorks: Object.values(purchasedWorksByYear).flat(),
+      purchasedCells: purchasedCellsByYear[currentYear] || {},
+      totalSpent: Object.values(spentByYear).reduce((sum, cost) => sum + (Number(cost) || 0), 0),
+    };
+  }
+  return { ...research, progressByLU };
 };
 
 export const restoreStageProgress = (game, year, researchRows, eventsRows, fieldWorkRows) => {

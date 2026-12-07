@@ -70,7 +70,7 @@ const LUSelectionMap = () => {
       <div className="selection-header">
         <div className="team-display">
           <h2>👥 {player.name || 'Команда'}</h2>
-          <p>{player.teamMembers.length} чел. | {player.experienceLevel === 'student' ? 'Студенты' : 'Профи'}</p>
+          <p>{player.teamMembers.length} чел. | {player.experienceLevel === 'mixed' ? 'Смешанный' : player.experienceLevel === 'student' || player.experienceLevel === 'students' ? 'Студенты' : 'Профи'}</p>
         </div>
 
         <div className="budget-display">

@@ -18,6 +18,35 @@
 //        2 = средний
 //        3 = базовый / бесплатный (там где есть)
 
+// Сохранённые до исправления выборы 5ГС были записаны с карточками МЗС.
+// Оставляем описание только для просмотра уже завершённых работ.
+export const LEGACY_5GS_BLOCK = {
+  blockId: 'block_mzs',
+  mobWorkId: 'drilling_5gs',
+  groupColor: 'beige',
+  title: 'Многозабойные скважины (МЗС)',
+  cards: [
+    { cardId: 'mzs_dlina_otv', cardTitle: 'Длина ответвления', options: [
+      { rank: 1, param: '700 м', cost: 60 },
+      { rank: 2, param: '500 м', cost: 30 },
+      { rank: 3, param: '300 м', cost: 0 },
+    ] },
+    { cardId: 'mzs_podryadchik', cardTitle: 'Подрядчик', options: [
+      { rank: 1, param: 'Зарубежный лицензиар технологии', cost: 50 },
+      { rank: 2, param: 'Российский подрядчик (зарубежное обор.)', cost: 30 },
+      { rank: 3, param: 'Российский вендор', cost: 0 },
+    ] },
+    { cardId: 'mzs_kol_stvolv', cardTitle: 'Кол-во стволов', options: [
+      { rank: 1, param: '5 стволов', cost: 240 },
+      { rank: 2, param: '4 ствола', cost: 210 },
+      { rank: 3, param: '3 ствола', cost: 190 },
+    ] },
+  ],
+};
+
+export const isLegacy5GsSelection = selections =>
+  LEGACY_5GS_BLOCK.cards.some(card => selections?.[card.cardId] != null);
+
 export const FIELD_WORK_BLOCKS = [
 
 
@@ -192,39 +221,27 @@ export const FIELD_WORK_BLOCKS = [
   },
 
   {
-    blockId: 'block_mzs',
+    blockId: 'block_5gs',
     mobWorkId: 'drilling_5gs',
     groupColor: 'beige',
-    title: 'Многозабойные скважины (МЗС)',
+    title: 'Бурение скв. 5ГС (горизонт)',
     cards: [
-      {
-        cardId: 'mzs_dlina_otv',
-        cardTitle: 'Длина ответвления',
-        options: [
-          { rank: 1, param: '700 м', cost: 60 },
-          { rank: 2, param: '500 м', cost: 30 },
-          { rank: 3, param: '300 м', cost: 0 }
-        ]
-      },
-      {
-        cardId: 'mzs_podryadchik',
-        cardTitle: 'Подрядчик',
-        options: [
-          { rank: 1, param: 'Зарубежный лицензиар технологии', cost: 50 },
-          { rank: 2, param: 'Российский подрядчик (зарубежное обор.)', cost: 30 },
-          { rank: 3, param: 'Российский вендор', cost: 0 }
-        ]
-      },
-      {
-        cardId: 'mzs_kol_stvolv',
-        cardTitle: 'Кол-во стволов',
-        options: [
-          { rank: 1, param: '5 стволов', cost: 240 },
-          { rank: 2, param: '4 ствола', cost: 210 },
-          { rank: 3, param: '3 ствола', cost: 190 }
-        ]
-      }
-    ]
+      { cardId: '5gs_dlina', cardTitle: 'Длина ГС', options: [
+        { rank: 1, param: '1300 м', cost: 140 },
+        { rank: 2, param: '1000 м', cost: 120 },
+        { rank: 3, param: '700 м', cost: 100 },
+      ] },
+      { cardId: '5gs_issledovaniya', cardTitle: 'Исследования', options: [
+        { rank: 1, param: 'LWD, микроимиджер, ГДИС', cost: 30 },
+        { rank: 2, param: 'LWD, микроимиджер', cost: 25 },
+        { rank: 3, param: 'Комплекс LWD', cost: 10 },
+      ] },
+      { cardId: '5gs_traektoriya', cardTitle: 'Траектория', cardDescription: 'Угол ствола между Т1 и Т3', options: [
+        { rank: 1, param: '90°', cost: 30 },
+        { rank: 2, param: '75°', cost: 20 },
+        { rank: 3, param: '60°', cost: 10 },
+      ] },
+    ],
   },
 
   {

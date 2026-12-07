@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { FIELD_WORK_BLOCKS, calculateTotalCost, calculateQualityScore, areFieldWorkCardsComplete } from './Fieldworkdata';
+import { FIELD_WORK_BLOCKS, LEGACY_5GS_BLOCK, isLegacy5GsSelection, calculateTotalCost, calculateQualityScore, areFieldWorkCardsComplete } from './Fieldworkdata';
 import useGameStore from '../../store/gameStore';
 import GlobalTimer from '../GlobalTimer';
 import styles from './FieldWorkPanel.module.css';
@@ -27,7 +27,7 @@ const calcAvgRank = (selections, blocks) => {
     });
   });
   if (count === 0) return null;
-  return Math.floor(sum / count);
+  return Math.ceil(sum / count);
 };
 
 
@@ -138,9 +138,12 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
     if (!progress) return [];
     const chosenColThisYear = progress.columnsByYear?.[globalYear];
     const mobThisYear = progress.mobilizedColumnsByYear?.[globalYear] || [];
-    if (mobThisYear.length > 0) return FIELD_WORK_BLOCKS.filter(b => mobThisYear.includes(b.mobWorkId));
-    if (chosenColThisYear) return FIELD_WORK_BLOCKS.filter(b => b.mobWorkId === chosenColThisYear);
-    return [];
+    const saved = fieldWork.selectionsByLU[cellRef]?.selectionsByYear?.[globalYear];
+    const legacy = isLegacy5GsSelection(saved);
+    const available = mobThisYear.length > 0
+      ? FIELD_WORK_BLOCKS.filter(b => mobThisYear.includes(b.mobWorkId))
+      : chosenColThisYear ? FIELD_WORK_BLOCKS.filter(b => b.mobWorkId === chosenColThisYear) : [];
+    return legacy ? available.map(b => b.mobWorkId === 'drilling_5gs' ? LEGACY_5GS_BLOCK : b) : available;
   };
   const avail = evScore < 0 || !luId ? [] : getAvailableBlocks(luId);
 
@@ -179,6 +182,7 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
           mobWorkId:    block.mobWorkId,
           cardId:       card.cardId,
           cardTitle:    card.cardTitle,
+          cardDescription: card.cardDescription ?? null,
           chosenRank:   chosenRank ?? null,
           chosenParam:  chosen?.param  ?? null,
           cost:         chosen?.cost   ?? 0,
@@ -475,6 +479,7 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
                         {card.cardTitle}
                         {cardLocked && <span className={styles.cardLockedMark}>✓ выбрано</span>}
                       </div>
+                      {card.cardDescription && <div style={{ color: '#64748b', fontSize: '0.78rem', margin: '0 0 0.55rem' }}>{card.cardDescription}</div>}
                       <div className={styles.cardOpts}>
                         {(shuffledOptions[card.cardId] || card.options).map(opt => {
                           const cardLocked = isLocked || chosen != null;
@@ -595,7 +600,11 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
                 Отмена
               </button>
               <button className={styles.modalConfirmBtn} onClick={() => {
-                const newSelections = { ...selections, [pendingSelection.cardId]: pendingSelection.rank };
+                const newSelections = {
+                  ...Object.fromEntries(Object.entries(selections).filter(([id]) =>
+                    !LEGACY_5GS_BLOCK.cards.some(card => card.cardId === id))),
+                  [pendingSelection.cardId]: pendingSelection.rank,
+                };
                 useGameStore.setState(st => {
                   const prev = st.fieldWork.selectionsByLU[luId] || {};
                   return { fieldWork: {
