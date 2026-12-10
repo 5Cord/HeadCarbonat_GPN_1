@@ -1115,7 +1115,15 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
 
       {selectedCard && (
         <div className={styles.cardModalOverlay}>
-          <div className={`${styles.cardModal} ${selectedCard?.card?.type === CARD_TYPES.RANDOM ? styles.cardModalRandom : ''}`} onClick={e => e.stopPropagation()}>
+          <div className={`${styles.cardRevealStage} ${selectedCard.card.type === CARD_TYPES.RANDOM ? styles.cardRevealStageRandom : ''}`}>
+            <div className={styles.cardRevealTurn} key={`${selectedCard.luId}-${selectedCard.cardIndex}`}>
+              <div className={styles.cardRevealBack} aria-hidden="true">
+                <img
+                  src={selectedCard.card.type === CARD_TYPES.RANDOM ? RANDOM_BACK_IMG : POSSIBILITY_BACK_IMG}
+                  alt=""
+                />
+              </div>
+              <div className={`${styles.cardModal} ${selectedCard.card.type === CARD_TYPES.RANDOM ? styles.cardModalRandom : ''}`} onClick={e => e.stopPropagation()}>
             {selectedCard.card.type === CARD_TYPES.OPPORTUNITY && (() => {
               const maxSelections = selectCountOf(selectedCard.card);
               const isMultipleChoice = maxSelections > 1;
@@ -1198,6 +1206,8 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
                 </div>
               );
             })()}
+              </div>
+            </div>
           </div>
         </div>
       )}
