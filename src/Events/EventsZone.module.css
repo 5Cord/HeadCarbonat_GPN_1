@@ -586,6 +586,42 @@
 .oppAnswerCorrect { color: #2e7d32; font-weight: 700; }
 .oppAnswerWrong   { color: #c62828; font-weight: 700; }
 
+.answerCardCorrect {
+  animation: answerCardSuccess 1.05s ease-out both;
+}
+
+.answerCardWrong {
+  animation: answerCardError 0.7s ease-out both;
+}
+
+.answerCardWrong::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  border-radius: inherit;
+  background: rgba(229, 57, 53, 0.55);
+  animation: answerCardRedFlash 0.7s ease-out both;
+  pointer-events: none;
+}
+
+@keyframes answerCardSuccess {
+  0%, 100% { transform: translateY(0) scale(1); box-shadow: 0 4px 8px rgba(0, 0, 0, 0.15); }
+  30% { transform: translateY(-20px) scale(1.14) rotateY(9deg); box-shadow: 0 0 0 7px rgba(76, 175, 80, 0.4), 0 22px 34px rgba(32, 110, 50, 0.4); }
+  50% { transform: translateY(3px) scale(0.97); }
+  68% { transform: translateY(-8px) scale(1.05); box-shadow: 0 0 0 4px rgba(76, 175, 80, 0.25), 0 12px 22px rgba(32, 110, 50, 0.25); }
+}
+
+@keyframes answerCardError {
+  0%, 100% { box-shadow: 0 4px 8px rgba(0, 0, 0, 0.15); }
+  35% { box-shadow: 0 0 0 7px rgba(229, 57, 53, 0.5), 0 8px 22px rgba(158, 30, 30, 0.32); }
+}
+
+@keyframes answerCardRedFlash {
+  0%, 100% { opacity: 0; }
+  35% { opacity: 1; }
+}
+
 .points {
   font-size: 2rem;
   font-weight: 900;
@@ -822,16 +858,84 @@
   justify-content: center;
   z-index: 3000;
   padding: 2rem;
-  perspective: 900px;
-  animation: cardRevealBackdrop 0.4s ease-out both;
+}
+
+.answerAnnouncement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.answerFireworks {
+  position: fixed;
+  z-index: 3100;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.answerFireworks::before,
+.answerFireworks::after {
+  content: '';
+  position: absolute;
+  top: -18px;
+  left: -18px;
+  width: 36px;
+  height: 36px;
+  border: 3px solid #ffd45e;
+  border-radius: 50%;
+  animation: answerFireworkRing 0.8s ease-out both;
+}
+
+.answerFireworks::after {
+  border-color: #69ddc9;
+  animation-delay: 0.12s;
+}
+
+.answerSpark {
+  position: absolute;
+  top: -5px;
+  left: -5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ffd45e;
+  box-shadow: 0 0 12px currentColor;
+  color: #ffd45e;
+  animation: answerSparkBurst 0.9s ease-out var(--delay) both;
+}
+
+.answerSpark:nth-child(3n) {
+  background: #69ddc9;
+  color: #69ddc9;
+}
+
+.answerSpark:nth-child(4n) {
+  background: #fff;
+  color: #fff;
+  width: 7px;
+  height: 7px;
+}
+
+@keyframes answerFireworkRing {
+  0% { opacity: 0.9; transform: scale(0.25); }
+  100% { opacity: 0; transform: scale(4); }
+}
+
+@keyframes answerSparkBurst {
+  0% { opacity: 0; transform: rotate(var(--angle)) translateY(0) scale(0.2); }
+  20% { opacity: 1; }
+  75% { opacity: 1; }
+  100% { opacity: 0; transform: rotate(var(--angle)) translateY(calc(0px - var(--distance))) scale(0.15); }
 }
 
 .cardRevealStage {
   width: 100%;
   max-width: 600px;
   min-width: 0;
-  transform-style: preserve-3d;
-  animation: cardRevealLift 0.72s cubic-bezier(0.18, 0.7, 0.2, 1) both;
 }
 
 .cardRevealStageRandom {
@@ -840,35 +944,20 @@
 
 .cardRevealTurn {
   position: relative;
-  transform-style: preserve-3d;
-  animation: cardRevealFlip 0.72s cubic-bezier(0.18, 0.7, 0.2, 1) both;
-}
-
-.cardRevealTurn::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border: 8px solid #8a512e;
-  border-radius: 20px;
-  background: linear-gradient(90deg, #744123, #e4ad75 48%, #744123);
-  transform: translateZ(0);
-  pointer-events: none;
-}
-
-.cardRevealBack,
-.cardRevealTurn > .cardModal {
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
+  perspective: 900px;
 }
 
 .cardRevealBack {
   position: absolute;
   inset: 0;
-  transform: translateZ(6px);
+  z-index: 1;
   overflow: hidden;
   border: 4px solid #c17a45;
   border-radius: 20px;
   box-shadow: 0 28px 56px rgba(23, 12, 6, 0.48);
+  backface-visibility: hidden;
+  transform-origin: left center;
+  animation: cardRevealBackExit 0.38s cubic-bezier(0.25, 0.65, 0.2, 1) both;
 }
 
 .cardRevealBack::after {
@@ -888,44 +977,12 @@
 
 .cardRevealTurn > .cardModal {
   width: 100%;
-  transform: rotateY(180deg) translateZ(6px);
   margin: 0;
-  box-shadow: 0 30px 62px rgba(23, 12, 6, 0.46);
 }
 
-.cardRevealTurn > .cardModal::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 20;
-  background: linear-gradient(110deg, transparent 39%, rgba(255, 255, 255, 0.48) 50%, transparent 61%);
-  background-size: 250% 100%;
-  background-position: 100% 0;
-  animation: cardRevealShine 0.62s ease-out 0.23s both;
-  pointer-events: none;
-}
-
-@keyframes cardRevealFlip {
-  0% { transform: rotateY(0deg) rotateZ(-7deg); }
-  54% { transform: rotateY(102deg) rotateZ(5deg); }
-  82% { transform: rotateY(168deg) rotateZ(-2deg); }
-  100% { transform: rotateY(180deg) rotateZ(0); }
-}
-
-@keyframes cardRevealLift {
-  0% { transform: translate3d(0, 36px, -160px) rotateX(10deg); }
-  54% { transform: translate3d(0, -18px, 105px) rotateX(-6deg); }
-  82% { transform: translate3d(0, -7px, 42px) rotateX(2deg); }
-  100% { transform: translate3d(0, 0, 0) rotateX(0); }
-}
-
-@keyframes cardRevealShine {
-  to { background-position: 0 0; }
-}
-
-@keyframes cardRevealBackdrop {
-  from { background: rgba(107, 68, 35, 0); }
-  to { background: rgba(107, 68, 35, 0.85); }
+@keyframes cardRevealBackExit {
+  0% { transform: rotateY(0deg); }
+  100% { visibility: hidden; transform: rotateY(-105deg); }
 }
 
 .cardModal {
@@ -953,15 +1010,22 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cardModalOverlay,
-  .cardRevealStage,
-  .cardRevealTurn,
-  .cardRevealTurn > .cardModal::before {
+  .cardRevealBack,
+  .answerFireworks::before,
+  .answerFireworks::after,
+  .answerSpark,
+  .answerCardCorrect,
+  .answerCardWrong,
+  .answerCardWrong::after {
     animation: none;
   }
 
-  .cardRevealTurn {
-    transform: rotateY(180deg);
+  .answerFireworks {
+    display: none;
+  }
+
+  .cardRevealBack {
+    display: none;
   }
 }
 

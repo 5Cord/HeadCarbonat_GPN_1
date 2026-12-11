@@ -146,6 +146,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
   // lineStatsRef — трекер ответов/денег по каждому ЛУ за текущий вызов компонента
   // Добавлено поле cardAnswers — массив детальных ответов для передачи на сервер
   const lineStatsRef = useRef({});
+  const opportunityCardRefs = useRef(new Map());
 
   const ownedLUs = Object.values(gridCells.owned).map(cell => ({
     id: cell.cellRef, cellRef: cell.cellRef,
@@ -237,7 +238,14 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
 
   const [answerPending, setAnswerPending] = useState(false);
   const [answerError, setAnswerError] = useState('');
+  const [answerFeedback, setAnswerFeedback] = useState(null);
   const answerRequestRef = useRef(false);
+
+  useEffect(() => {
+    if (!answerFeedback) return;
+    const timer = setTimeout(() => setAnswerFeedback(null), answerFeedback.correct ? 1400 : 700);
+    return () => clearTimeout(timer);
+  }, [answerFeedback]);
 
   useEffect(() => {
     if (!poolReady || (player.sessionId && connectionStatus !== 'connected')) return;
@@ -637,8 +645,14 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
       topic: card.data.topic || '',
     });
 
+    const cardRect = opportunityCardRefs.current.get(`${luId}-${cardIndex}`)?.getBoundingClientRect();
     revealEventCard(luId, cardKey, { revealed: true, correct: isCorrect, points: pts, selectedAnswers: [...selectedAnswers] });
     updateEventLineScore(luId, pts);
+    setAnswerFeedback({
+      luId, cardIndex, correct: isCorrect, points: pts,
+      x: cardRect ? cardRect.left + cardRect.width / 2 : window.innerWidth / 2,
+      y: cardRect ? cardRect.top + cardRect.height / 2 : window.innerHeight / 2,
+    });
     setSelectedCard(null);
     setSelectedAnswers([]);
   };
@@ -888,7 +902,11 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
       const isFlipped = flippedCards.has(flipKey) || flippedCards.has(`${lineIndex}-${cardIndex}`);
       return (
         <div key={cardIndex}
-          className={`${styles.eventCard} ${styles.opportunity} ${rev?.revealed ? `${styles.revealed} ${styles.answered}` : ''}`}
+          ref={element => {
+            if (element) opportunityCardRefs.current.set(flipKey, element);
+            else opportunityCardRefs.current.delete(flipKey);
+          }}
+          className={`${styles.eventCard} ${styles.opportunity} ${rev?.revealed ? `${styles.revealed} ${styles.answered}` : ''} ${answerFeedback?.luId === luId && answerFeedback.cardIndex === cardIndex ? (answerFeedback.correct ? styles.answerCardCorrect : styles.answerCardWrong) : ''}`}
           onClick={() => {
             if (rev?.revealed || skipped) return;
             if (!isFlipped) flipCard(flipKey);
@@ -1210,6 +1228,30 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
             </div>
           </div>
         </div>
+      )}
+
+      {answerFeedback && (
+        <>
+          <div className={styles.answerAnnouncement} role="status" aria-live="polite">
+            {answerFeedback.correct ? `Верно! +${answerFeedback.points} очков` : 'Неверно'}
+          </div>
+          {answerFeedback.correct && (
+            <div
+              key={`${answerFeedback.luId}-${answerFeedback.cardIndex}`}
+              className={styles.answerFireworks}
+              style={{ left: answerFeedback.x, top: answerFeedback.y }}
+              aria-hidden="true"
+            >
+              {Array.from({ length: 16 }, (_, index) => (
+                <span
+                  key={index}
+                  className={styles.answerSpark}
+                  style={{ '--angle': `${index * 22.5}deg`, '--distance': `${72 + (index % 4) * 15}px`, '--delay': `${(index % 3) * 0.045}s` }}
+                />
+              ))}
+            </div>
+          )}
+        </>
       )}
 
       {skipConfirmData && (
