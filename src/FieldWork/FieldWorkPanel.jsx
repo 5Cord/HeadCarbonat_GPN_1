@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { FIELD_WORK_BLOCKS, LEGACY_5GS_BLOCK, isLegacy5GsSelection, calculateTotalCost, calculateQualityScore, areFieldWorkCardsComplete } from './Fieldworkdata';
 import useGameStore from '../../store/gameStore';
-import GlobalTimer from '../GlobalTimer';
+import GlobalTimer, { WaitingTimer } from '../GlobalTimer';
 import styles from './FieldWorkPanel.module.css';
 import BudgetBar from '../Budgetbar.jsx';
 import { getSocket } from '../apiHelpers';
@@ -259,9 +259,16 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
       savingRef.current = false;
       setSaving(false);
       if (error || !response?.ok) {
+        if (['NOT_OWNED', 'SINGLE_PLOT_REQUIRED'].includes(response?.error)) {
+          socket.emit('request_full_state');
+          setSaveError('Участок недоступен. Обновляем карту команды.');
+          return;
+        }
         setSaveError('Не удалось подтвердить полевые работы. Выбор сохранён; повторите попытку.');
         return;
       }
+      const current = useGameStore.getState();
+      if (current.globalTimer.currentYear !== globalYear || !current.gridCells.owned[luId]) return;
       commit(response.newBudget);
     });
   };
@@ -269,6 +276,7 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
   useEffect(() => {
     if (!player.sessionId || connectionStatus !== 'connected') return;
     const drafts = Object.entries(fieldWork.selectionsByLU).flatMap(([cellRef, work]) => {
+      if (!gridCells.owned[cellRef]) return [];
       const draft = work?.draftSelectionsByYear?.[globalYear];
       const blocks = getAvailableBlocks(cellRef);
       return draft && Object.keys(draft).length && !work?.selectionsByYear?.[globalYear]
@@ -293,7 +301,7 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
       });
     }, 150);
     return () => clearTimeout(timer);
-  }, [fieldWork.selectionsByLU, research.progressByLU, connectionStatus, globalYear, player.sessionId]);
+  }, [fieldWork.selectionsByLU, research.progressByLU, connectionStatus, globalYear, player.sessionId, gridCells.owned]);
 
   const getStatus = (cellRef) => {
     const p = research.progressByLU[cellRef];
@@ -558,16 +566,16 @@ const FieldWorkPanel = ({ onComplete, currentLU: currentLUProp, onBack, onMenu }
           <div style={{ background: '#fff', borderRadius: 16, padding: '2.5rem', maxWidth: 480, width: '90%', boxShadow: '0 10px 50px rgba(0,0,0,0.4)', textAlign: 'center' }}>
             <div style={{ fontSize: '3rem', marginBottom: '1rem' }}>⏳</div>
             <h3 style={{ color: '#2e7d32', marginBottom: '0.5rem', fontSize: '1.4rem' }}>
-              {isLastYear ? 'Ожидание завершения игры' : `Ожидание перехода к году ${globalYear + 1}`}
+              {isLastYear ? 'Ожидание завершения игры' : 'Готовность команд'}
             </h3>
-            <p style={{ color: '#666', marginBottom: '1.5rem' }}>Ждём пока все команды завершат год {globalYear}</p>
+            <p style={{ color: '#666', marginBottom: '1.5rem' }}>Переход произойдёт по общему таймеру или по команде администратора</p>
             <div style={{ background: '#f0f0f0', borderRadius: 8, height: 12, marginBottom: '1rem', overflow: 'hidden' }}>
               <div style={{ width: `${(readyCount / Math.max(totalCount, 1)) * 100}%`, height: '100%', background: '#2fa394', borderRadius: 8, transition: 'width 0.4s ease' }} />
             </div>
             <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#333' }}>
               {readyCount} / {totalCount} команд готовы
             </div>
-            <p style={{ marginTop: '1rem', fontSize: '0.8rem', color: '#aaa' }}>Переход произойдёт автоматически когда все будут готовы</p>
+            <p style={{ marginTop: '1rem', fontSize: '0.8rem', color: '#aaa' }}><WaitingTimer /></p>
           </div>
         </div>
       )}

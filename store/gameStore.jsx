@@ -243,6 +243,7 @@ const useGameStore = create(
         },
 
         tickGlobalTimer: () => {
+          if (get().player.sessionId) return;
           const { globalTimer } = get();
           if (!globalTimer.isRunning || globalTimer.isPaused) return;
 
@@ -298,7 +299,7 @@ const useGameStore = create(
               ...state.globalTimer,
               yearDurations,
               regionMapDuration,
-              timeRemaining,
+              timeRemaining: state.player.sessionId ? state.globalTimer.timeRemaining : timeRemaining,
             },
           }));
         },
@@ -319,6 +320,7 @@ const useGameStore = create(
         },
 
         advanceToNextYear: () => {
+          if (get().player.sessionId) return;
           const { globalTimer } = get();
           const nextYear = globalTimer.currentYear + 1;
           if (nextYear > 10) {
@@ -345,6 +347,7 @@ const useGameStore = create(
         },
 
         setGlobalYear: (year) => {
+          if (get().player.sessionId) return;
           const { globalTimer } = get();
           const dur = globalTimer.yearDurations?.[year] ?? YEAR_DURATIONS[year];
           set((state) => ({
@@ -361,6 +364,7 @@ const useGameStore = create(
         },
 
         startRefusalPeriod: (year) => {
+          if (get().player.sessionId) return;
           const REFUSAL_DURATION = 10 * 60;
           set((state) => ({
             globalTimer: {
@@ -374,6 +378,7 @@ const useGameStore = create(
         },
 
         completeRefusalPeriod: () => {
+          if (get().player.sessionId) return;
           const { globalTimer } = get();
           const nextYear = globalTimer.refusalYear + 1;
           const dur = globalTimer.yearDurations?.[nextYear] ?? YEAR_DURATIONS[nextYear];
@@ -394,6 +399,7 @@ const useGameStore = create(
         },
 
         resetGlobalTimer: () => {
+          if (get().player.sessionId) return;
           set((state) => ({
             globalTimer: {
               ...state.globalTimer,
@@ -411,6 +417,7 @@ const useGameStore = create(
         },
 
         setYear: (year) => {
+          if (get().player.sessionId) return;
           const { globalTimer } = get();
           const dur = globalTimer.yearDurations?.[year] ?? YEAR_DURATIONS[year];
           set({
@@ -424,6 +431,7 @@ const useGameStore = create(
         },
 
         nextYear: () => {
+          if (get().player.sessionId) return;
           const y = get().game.currentYear;
           if (y < 10) {
             const dur = get().globalTimer.yearDurations?.[y + 1] ?? YEAR_DURATIONS[y + 1];

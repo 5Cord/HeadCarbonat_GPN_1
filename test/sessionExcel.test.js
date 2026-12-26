@@ -1,5 +1,7 @@
 import test from 'node:test';
+import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
+import { unzipSync } from 'fflate';
 import writeExcelFile from 'write-excel-file/node';
 import { buildSessionExcelSheets } from '../src/admin/sessionExcel.js';
 
@@ -34,20 +36,20 @@ const report = {
 test('Excel export contains the selected session, members, financial values and a real XLSX', async () => {
   const sheets = buildSessionExcelSheets(report,
     { id: 'session-1', code: 'ABC123', status: 'finished', created_at: 1762900000 });
-  assert.equal(sheets.length, 7);
-  assert.deepEqual(sheets.map(sheet => sheet.sheet), [
-    'Сводка', 'Участники', 'Рейтинг', 'Финансы', 'Участки', 'Работы по годам', 'Денежные операции',
-  ]);
-  assert.equal(sheets[0].data[1][1], 'ABC123');
-  assert.equal(sheets[0].data[3][3], 3);
-  assert.equal(sheets[0].data[7][9].value, 3);
-  assert.equal(sheets[0].data[7][10].value, 4);
-  assert.equal(sheets[1].data[1][2].value, 'Анна');
-  assert.equal(sheets[1].data[1][3].value, 'Геолог');
-  assert.equal(sheets[2].data[1][12].value, 18);
-  assert.equal(sheets[3].data[1][3].value, 350);
-  assert.equal(sheets[4].data[1][1].value, 'C5');
-  assert.equal(sheets[6].data[1][4].value, 350);
+  assert.deepEqual(sheets.slice(0, 3).map(sheet => sheet.sheet), ['Сводка', 'Очки', 'Финансы']);
+  const rows = name => sheets.find(sheet => sheet.sheet === name).data;
+  assert.match(rows('Сводка')[0][0].value, /ABC123/);
+  assert.match(rows('Сводка')[0][2].value, /Участников — 3/);
+  assert.deepEqual(rows('Сводка')[2].map(c => c.value), [1, 'Команда Север', 18, 100, 70, 50, 850, 0.75]);
+  assert.equal(rows('Сводка')[2][7].format, '0.0%');
+  assert.equal(rows('Сводка')[3][7], null);
+  assert.equal(rows('Участники')[1][2].value, 'Анна');
+  assert.equal(rows('Участники')[1][3].value, 'Геолог');
+  assert.equal(rows('Очки')[1][7].value, 18);
+  assert.equal(rows('Финансы')[1][4].value, 17000);
+  assert.equal(rows('Расходы, млн ₽')[1][2].value, 350);
+  assert.equal(rows('Участки')[1][1].value, 'C5');
+  assert.equal(rows('Денежные операции')[1][4].value, 350);
 
   const buffer = await writeExcelFile(sheets).toBuffer();
   assert.equal(buffer.subarray(0, 2).toString(), 'PK');
@@ -62,8 +64,44 @@ test('Excel export refuses data from a different session', () => {
 test('Excel export still opens for a session without teams', async () => {
   const sheets = buildSessionExcelSheets({ sessionId: 'empty', sessionCode: 'EMPTY', teams: [] },
     { id: 'empty', status: 'waiting' });
-  assert.equal(sheets[0].data[3][1], 0);
+  assert.equal(sheets[0].data.length, 2);
   assert.equal(sheets[1].data.length, 1);
   const buffer = await writeExcelFile(sheets).toBuffer();
   assert.equal(buffer.subarray(0, 2).toString(), 'PK');
+});
+
+test('charts are isolated from tables and spaced by actual exported row heights', async () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const chartImages = [648, 649, 1363, 2501, 620].map((height, i) => ({
+    title: 'График ' + i, height, width: 1050, content: png,
+  }));
+  const sheets = buildSessionExcelSheets(report, null, new Date(), { chartImages });
+  assert.deepEqual(sheets.filter(sheet => sheet.images).map(sheet => sheet.sheet), ['Графики']);
+  const zip = unzipSync(await writeExcelFile(sheets).toBuffer());
+  const xml = path => Buffer.from(zip[path]).toString();
+  const drawing = xml('xl/drawings/drawing4.xml');
+  const rows = [...xml('xl/worksheets/sheet4.xml').matchAll(/<row\b[^>]*\bht="([\d.]+)"/g)];
+  const anchors = [...drawing.matchAll(/<xdr:row>(\d+)<\/xdr:row>.*?<xdr:ext cx="\d+" cy="(\d+)"/gs)];
+  assert.equal(anchors.length, 5);
+  for (const [i, [, start, height]] of anchors.entries()) {
+    const end = Number(anchors[i + 1]?.[1] ?? rows.length);
+    const availablePoints = rows.slice(Number(start), end).reduce((sum, row) => sum + Number(row[1]), 0);
+    // Drawing units per point (1/72 inch) and per pixel (1/96 inch).
+    assert.equal(Number(height), chartImages[i].height * 9525);
+    assert.ok(availablePoints * 12700 > Number(height));
+  }
+});
+
+test('team order follows rating, details follow year and plot, and topic counts stay with the team', () => {
+  const [north, south] = report.teams;
+  const session = { ...report, teams: [south, { ...north, researchByYear: [
+    { year: 3, luId: 'A10' }, { year: 3, luId: 'A2' },
+  ] }] };
+  const topics = { teams: [south, north].map(team => ({ ...team, topics: { НИР: { correct: 1, wrong: 1 } } })) };
+  const sheets = buildSessionExcelSheets(session, null, new Date(), { topics });
+  const work = sheets.find(sheet => sheet.sheet === 'Работы по годам');
+  assert.deepEqual(work.data.slice(1).map(row => row[2].value), ['C5', 'A2', 'A10']);
+  const details = sheets.find(sheet => sheet.sheet === 'Тематики');
+  assert.equal(details.data[1][0].value, north.teamName);
+  assert.equal(details.data[1][5].value, 0.5);
 });

@@ -787,7 +787,7 @@ const ResearchConfigEditor = ({ value, onChange, hidePresetPicker, presetId: pre
     );
 };
 
-const LiveTimersEditor = ({ sessionId, adminSocket }) => {
+const LiveTimersEditor = ({ sessionId }) => {
     const [timers, setTimers] = useState(JSON.parse(JSON.stringify(DEFAULT_TIMERS)));
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
@@ -816,7 +816,6 @@ const LiveTimersEditor = ({ sessionId, adminSocket }) => {
     const handleApply = async () => {
         setSaving(true); setSaved(false);
         try {
-            adminSocket?.current?.emit('admin:updateTimers', { sessionId, yearTimers: timers.years, regionMapTimers: timers.regionMap, regionMapTimer: timers.regionMap.selection });
             await apiAction(`/api/admin/sessions/${sessionId}/timers`, 'PATCH', { yearTimers: timers.years, regionMapTimers: timers.regionMap, regionMapTimer: timers.regionMap.selection });
             setSaved(true); setTimeout(() => setSaved(false), 2500);
         } catch (e) { alert('Ошибка: ' + e.message); } finally { setSaving(false); }
@@ -888,18 +887,22 @@ const TimerControl = ({ sessionId, sessions, adminSocket, onRefresh, openConfirm
         if (!sock) return;
         const onConn = () => setConn(true);
         const onDisc = () => setConn(false);
-        const onState = d => setTimer(d);
-        const onTick = d => setTimer(p => p ? { ...p, ...d } : d);
+        const onState = d => { if (d?.sessionId === sessionId) setTimer(d); };
+        const onTick = onState;
         sock.on('connect', onConn); sock.on('disconnect', onDisc);
         sock.on('timer:state', onState); sock.on('timer:tick', onTick);
         setConn(sock.connected);
         return () => { sock.off('connect', onConn); sock.off('disconnect', onDisc); sock.off('timer:state', onState); sock.off('timer:tick', onTick); };
-    }, [adminSocket]);
+    }, [adminSocket, sessionId]);
 
     useEffect(() => {
         const sock = adminSocket?.current;
         if (!sock || !sessionId) return;
-        sock.emit('admin:joinSession', { sessionId }); setTimer(null);
+        const join = () => sock.emit('admin:joinSession', { sessionId });
+        setTimer(null);
+        sock.on('connect', join);
+        if (sock.connected) join();
+        return () => sock.off('connect', join);
     }, [sessionId, adminSocket]);
 
     const emit = (ev, extra = {}) => adminSocket?.current?.emit(ev, { sessionId, ...extra });
@@ -923,8 +926,8 @@ const TimerControl = ({ sessionId, sessions, adminSocket, onRefresh, openConfirm
     };
 
     const handleAdvanceYear = () => {
-        const advance = (forceRefusal = false) => adminSocket?.current?.emit(
-            'admin:advanceYear', { sessionId, forceRefusal },
+        const advance = () => adminSocket?.current?.emit(
+            'admin:advanceYear', { sessionId, year: timer?.currentYear, phase: timer?.phase, pendingRefusal: !!timer?.pendingRefusal },
             response => {
                 if (response?.ok === false) {
                     alert(response.error === 'REFUSAL_PENDING'
@@ -933,12 +936,14 @@ const TimerControl = ({ sessionId, sessions, adminSocket, onRefresh, openConfirm
                 }
             },
         );
-        if ([3, 5].includes(timer?.currentYear)) {
+        if (timer?.pendingRefusal) {
             openConfirm(
-                `Перейти к ${timer.currentYear + 1}-му году?`,
-                () => advance(true),
-                'Окна отказа закроются у всех команд. Тем, кто ещё не выбрал участки, игра назначит случайный отказ.',
+                'Завершить отказ и перейти на следующий год?',
+                advance,
+                'Тем, кто ещё не выбрал участки, сервер назначит случайный отказ.',
             );
+        } else if ([3, 5].includes(timer?.currentYear)) {
+            openConfirm('Начать общий отказ от участков на 10 минут?', advance);
         } else {
             advance();
         }
@@ -954,7 +959,7 @@ const TimerControl = ({ sessionId, sessions, adminSocket, onRefresh, openConfirm
                 {timer ? (
                     <div className="tc-meta">
                         <span>Год {timer.currentYear} / 10</span>
-                        <span className="tc-phase-label">{PHASE_LABELS[timer.phase] ?? timer.phase}</span>
+                        <span className="tc-phase-label">{timer.pendingRefusal ? 'Отказ от участков' : timer.phase === 'RESEARCH' ? 'Игровой год' : PHASE_LABELS[timer.phase] ?? timer.phase}</span>
                     </div>
                 ) : (
                     <div className="tc-meta">Таймер не запущен</div>
@@ -1014,7 +1019,11 @@ const TimerControl = ({ sessionId, sessions, adminSocket, onRefresh, openConfirm
                 <div className="tc-ctrl-row">
                     <span className="tc-ctrl-label">Год</span>
                     <div className="tc-ctrl-btns">
-                        <button className="tb tb-gray" onClick={handleAdvanceYear} disabled={!connected}>→ Следующий год</button>
+                        <button className="tb tb-gray" onClick={handleAdvanceYear} disabled={!connected || !timer || timer.gameOver || timer.phase === 'LOBBY'}>
+                            {timer?.phase?.startsWith('REGION_MAP_') ? 'Следующий этап'
+                                : timer?.pendingRefusal ? 'Завершить отказ'
+                                    : [3, 5].includes(timer?.currentYear) ? 'Начать отказ'
+                                        : timer?.currentYear === 10 ? 'Завершить игру' : 'Следующий год'}</button>
                         <button
                             className="tb tb-gray tb-danger"
                             title="Вернуть сессию к началу: год 1, фаза «Лобби», таймер остановлен"
@@ -1037,7 +1046,7 @@ const TimerControl = ({ sessionId, sessions, adminSocket, onRefresh, openConfirm
                         <select className="tc-select tc-select-phase" value={phase} onChange={e => setPhase_(e.target.value)}>
                             {ALL_PHASES.map(p => <option key={p} value={p}>{PHASE_LABELS[p] ?? p}</option>)}
                         </select>
-                        <button className="tb tb-gray" onClick={() => emit('admin:setPhase', { phase })} disabled={!connected}>Применить</button>
+                        <button className="tb tb-gray" onClick={() => emit('admin:setPhase', { phase })} disabled={!connected || timer?.pendingRefusal || timer?.gameOver}>Применить</button>
                     </div>
                 </div>
 
@@ -3549,9 +3558,11 @@ const AdminPanel = ({ onLogout }) => {
     useEffect(() => {
         if (!loggedIn) { adminSocketRef.current?.disconnect(); adminSocketRef.current = null; return; }
         if (adminSocketRef.current) return;
-        const sock = socketIO(WS_URL, { auth: { role: 'admin' }, transports: ['websocket'], reconnection: true, reconnectionAttempts: Infinity, reconnectionDelay: 1000 });
+        const sock = socketIO(WS_URL, { auth: { role: 'admin', token: getSavedToken() }, transports: ['websocket'], reconnection: true, reconnectionAttempts: Infinity, reconnectionDelay: 1000 });
         adminSocketRef.current = sock;
-        sock.on('connect', () => console.log('[admin ws] connected'));
+        sock.on('connect_error', err => {
+            if (err.message === 'ADMIN_UNAUTHORIZED') window.dispatchEvent(new Event('admin:unauthorized'));
+        });
         sock.on('disconnect', () => console.log('[admin ws] disconnected'));
         sock.on('timer:state', d => setHeaderTimer(d));
         sock.on('timer:tick', d => setHeaderTimer(p => p ? { ...p, ...d } : d));
@@ -3643,7 +3654,7 @@ const AdminPanel = ({ onLogout }) => {
                                 {controlSess && (
                                     <div className="live-editor-card" style={{ marginTop: '1rem' }}>
                                         <div className="live-editor-card-title">Таймеры сессии</div>
-                                        <LiveTimersEditor sessionId={controlSess} adminSocket={adminSocketRef} />
+                                        <LiveTimersEditor sessionId={controlSess} />
                                     </div>
                                 )}
                             </div>

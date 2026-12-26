@@ -248,6 +248,18 @@ const GameBoard = () => {
     ];
 
     // ── Expanded-режим ───────────────────────────────────────────────────────
+    if (player.sessionId && currentYear >= 6 && ownedGridCellsCount > 1 && globalTimer.isRunning) {
+        return (
+            <div role="alert" style={{ maxWidth: 520, margin: '12vh auto', padding: 24, background: '#fff', color: '#17324d', borderRadius: 12 }}>
+                <GlobalTimer />
+                <h2>Проверьте участки команды</h2>
+                <p>После пятого года должен остаться один участок. Сейчас на карте несколько участков, поэтому работы временно недоступны.</p>
+                <button onClick={() => window.location.reload()}>Обновить карту</button>
+                <p>Если сообщение появится снова, обратитесь к администратору игры.</p>
+            </div>
+        );
+    }
+
     if (expandedField !== null) {
         const progress = getCurrentLUProgress();
         return (

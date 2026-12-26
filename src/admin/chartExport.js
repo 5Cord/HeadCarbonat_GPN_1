@@ -1,3 +1,5 @@
+import { sortedTeams } from './sessionExcel.js';
+
 // Draw the dashboard series at a fixed, readable size for Excel. Capturing the
 // responsive SVG from the page makes its labels too small in a workbook.
 const WIDTH = 1050;
@@ -5,7 +7,6 @@ const SCALE = 2;
 const INK = '#1e293b';
 const MUTED = '#64748b';
 const GRID = '#e2e8f0';
-const TEAM_COLORS = ['#2563eb', '#dc2626', '#16a34a', '#9333ea', '#ea580c', '#0891b2', '#be185d', '#65a30d'];
 const SPEND_CATS = [
   { key: 'auction', label: 'Аукционы', color: '#f59e0b' },
   { key: 'lu_card', label: 'Карточки ЛУ', color: '#6366f1' },
@@ -70,7 +71,7 @@ function legend(ctx, items, y, columns = 3) {
   });
 }
 
-function axis(ctx, min, max, top, bottom, left = 230, right = 995, unit = '') {
+function axis(ctx, min, max, top, bottom, left = 306, right = 845, unit = '') {
   const span = max - min || 1;
   for (let tick = 0; tick <= 5; tick++) {
     const x = left + (right - left) * tick / 5;
@@ -82,7 +83,7 @@ function axis(ctx, min, max, top, bottom, left = 230, right = 995, unit = '') {
     ctx.fillStyle = MUTED;
     ctx.font = '13px Arial, sans-serif';
     ctx.textAlign = tick === 0 ? 'left' : tick === 5 ? 'right' : 'center';
-    ctx.fillText(`${fmt(min + span * tick / 5)}${unit}`, x, bottom + 22);
+    ctx.fillText(`${fmt(min + span * tick / 5)}${unit}`, x, bottom + 22, (right - left) / 6);
   }
   ctx.textAlign = 'left';
   return number => left + (value(number) - min) / span * (right - left);
@@ -91,7 +92,22 @@ function axis(ctx, min, max, top, bottom, left = 230, right = 995, unit = '') {
 function teamLabel(ctx, name, y) {
   ctx.fillStyle = INK;
   ctx.font = 'bold 15px Arial, sans-serif';
-  fittedText(ctx, name, 34, y, 180);
+  const text = String(name ?? '');
+  let split = text.length;
+  while (split > 1 && ctx.measureText(text.slice(0, split)).width > 250) split--;
+  if (split === text.length) return fittedText(ctx, text, 34, y, 250);
+  const space = text.lastIndexOf(' ', split);
+  if (space > split / 2) split = space;
+  fittedText(ctx, text.slice(0, split), 34, y - 9, 250);
+  fittedText(ctx, text.slice(split).trim(), 34, y + 9, 250);
+}
+
+function amountLabel(ctx, label, y) {
+  ctx.fillStyle = INK;
+  ctx.font = 'bold 14px Arial, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText(label, WIDTH - 34, y, 160);
+  ctx.textAlign = 'left';
 }
 
 function blobFromCanvas(canvas) {
@@ -108,107 +124,47 @@ async function finish(key, title, canvas) {
 function drawRating(teams) {
   const title = 'Рейтинг команд по этапам';
   const phases = [
-    ['Старт', () => 0], ['1–5 годы', team => team.phasePoints?.grr],
-    ['6–8 годы', team => team.phasePoints?.development],
-    ['9–10 годы', team => team.phasePoints?.management],
-    ['Итог', team => team.phasePoints?.final ?? team.totalPoints],
+    { key: 'grr', label: 'ГРР (1–5)', color: '#1e3a5f' },
+    { key: 'development', label: 'Проектирование (6–8)', color: '#2563eb' },
+    { key: 'management', label: 'Управление (9–10)', color: '#0d9488' },
+    { key: 'final', label: 'Затраты и ответы', color: '#e5a331' },
   ];
-  const height = 490 + Math.ceil(teams.length / 3) * 28;
-  const { canvas, ctx } = createCanvas(title, 'Накопленные очки после каждой фазы · выше = лучше', height);
-  const left = 100;
-  const right = 970;
-  const top = 116;
-  const bottom = 414;
-  const max = ceilAxis(Math.max(...teams.flatMap(team => phases.map(([, get]) => value(get(team))))));
-  for (let tick = 0; tick <= 5; tick++) {
-    const y = bottom - (bottom - top) * tick / 5;
-    ctx.strokeStyle = GRID;
-    ctx.beginPath();
-    ctx.moveTo(left, y);
-    ctx.lineTo(right, y);
-    ctx.stroke();
-    ctx.fillStyle = MUTED;
-    ctx.font = '13px Arial, sans-serif';
-    ctx.textAlign = 'right';
-    ctx.fillText(fmt(max * tick / 5), left - 12, y + 4);
-  }
-  phases.forEach(([label], index) => {
-    ctx.fillStyle = MUTED;
-    ctx.font = '14px Arial, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(label, left + index * (right - left) / 4, bottom + 25);
-  });
-  ctx.textAlign = 'left';
+  const top = 140;
+  const bottom = top + teams.length * 56;
+  const { canvas, ctx } = createCanvas(title, 'Вклад этапов в итоговую сумму очков. Справа указано общее количество очков.', bottom + 60);
+  legend(ctx, phases, 116, 4);
+  const scale = axis(ctx, 0, ceilAxis(Math.max(...teams.map(t => value(t.totalPoints)))), top, bottom);
   teams.forEach((team, index) => {
-    const color = TEAM_COLORS[index % TEAM_COLORS.length];
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    phases.forEach(([, get], phaseIndex) => {
-      const x = left + phaseIndex * (right - left) / 4;
-      const y = bottom - value(get(team)) / max * (bottom - top);
-      if (phaseIndex === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-    phases.forEach(([, get], phaseIndex) => {
-      const x = left + phaseIndex * (right - left) / 4;
-      const y = bottom - value(get(team)) / max * (bottom - top);
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.arc(x, y, 4, 0, Math.PI * 2);
-      ctx.fill();
-    });
+    const y = top + index * 56 + 28;
+    teamLabel(ctx, team.teamName, y + 5);
+    let start = 0;
+    for (const phase of phases) {
+      const end = value(phase.key === 'final' ? team.totalPoints : team.phasePoints?.[phase.key]);
+      ctx.fillStyle = phase.color;
+      ctx.fillRect(scale(start), y - 13, scale(end) - scale(start), 26);
+      start = end;
+    }
+    amountLabel(ctx, fmt(team.totalPoints), y + 5);
   });
-  legend(ctx, teams.map((team, index) => ({ label: team.teamName, color: TEAM_COLORS[index % TEAM_COLORS.length] })), 468);
   return finish('rating-phases', title, canvas);
 }
 
 function drawBudget(teams) {
-  const title = 'Бюджет команд';
-  const height = Math.max(510, 160 + teams.length * 38);
-  const { canvas, ctx } = createCanvas(title, 'Доля текущего бюджета команды от общей суммы', height);
+  const title = 'Остатки бюджета команд';
   const total = teams.reduce((sum, team) => sum + Math.max(value(team.finalBudget), 0), 0);
-  const centerX = 275;
-  const centerY = 305;
-  const radius = 175;
-  if (total > 0) {
-    let start = -Math.PI / 2;
-    teams.forEach((team, index) => {
-      const amount = Math.max(value(team.finalBudget), 0);
-      const end = start + amount / total * Math.PI * 2;
-      ctx.fillStyle = TEAM_COLORS[index % TEAM_COLORS.length];
-      ctx.beginPath();
-      ctx.moveTo(centerX, centerY);
-      ctx.arc(centerX, centerY, radius, start, end);
-      ctx.closePath();
-      ctx.fill();
-      start = end;
-    });
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(centerX, centerY, 74, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = INK;
-    ctx.font = 'bold 17px Arial, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(`${fmt(total)} млн`, centerX, centerY + 5);
-    ctx.textAlign = 'left';
-  } else {
-    ctx.fillStyle = MUTED;
-    ctx.font = '17px Arial, sans-serif';
-    ctx.fillText('Нет данных о бюджете', 120, centerY);
-  }
+  const top = 108;
+  const bottom = top + teams.length * 56;
+  const { canvas, ctx } = createCanvas(title, 'Остаток в млн ₽ и доля команды в сумме положительных остатков', bottom + 60);
+  const amounts = teams.map(team => value(team.finalBudget));
+  const scale = axis(ctx, Math.min(0, ...amounts), ceilAxis(Math.max(...amounts)), top, bottom);
   teams.forEach((team, index) => {
-    const y = 132 + index * 38;
-    ctx.fillStyle = TEAM_COLORS[index % TEAM_COLORS.length];
-    ctx.fillRect(520, y - 11, 14, 14);
-    ctx.fillStyle = INK;
-    ctx.font = 'bold 15px Arial, sans-serif';
-    fittedText(ctx, team.teamName, 545, y, 230);
-    ctx.fillStyle = MUTED;
-    ctx.font = '14px Arial, sans-serif';
-    const percentage = total > 0 ? value(team.finalBudget) / total * 100 : 0;
-    ctx.fillText(`${fmt(team.finalBudget)} млн · ${fmt(percentage)}%`, 780, y);
+    const y = top + index * 56 + 28;
+    teamLabel(ctx, team.teamName, y + 5);
+    const amount = amounts[index];
+    ctx.fillStyle = amount < 0 ? '#dc2626' : '#2563eb';
+    ctx.fillRect(scale(0), y - 13, scale(amount) - scale(0), 26);
+    const share = total ? fmt(100 * Math.max(amount, 0) / total) + '%' : '—';
+    amountLabel(ctx, fmt(amount) + '  ·  ' + share, y + 5);
   });
   return finish('budget', title, canvas);
 }
@@ -221,12 +177,13 @@ function drawSpending(teams) {
   const height = bottom + 60;
   const { canvas, ctx } = createCanvas(title, 'Сколько команды потратили по каждой категории, млн ₽', height);
   legend(ctx, SPEND_CATS, 113, 4);
-  const totals = teams.map(team => SPEND_CATS.reduce((sum, cat) => sum + value(team.spentByType?.[cat.key]), 0));
+  const totals = teams.map(team => SPEND_CATS.reduce((sum, cat) => sum + Math.max(value(team.spentByType?.[cat.key]), 0), 0));
   const max = ceilAxis(Math.max(...totals));
   const scale = axis(ctx, 0, max, top, bottom);
   teams.forEach((team, index) => {
     const y = top + index * rowHeight + 20;
     teamLabel(ctx, team.teamName, y + 10);
+    amountLabel(ctx, fmt(totals[index]), y + 10);
     let cursor = 0;
     SPEND_CATS.forEach(cat => {
       const amount = Math.max(value(team.spentByType?.[cat.key]), 0);
@@ -264,10 +221,7 @@ function drawExtraCosts(teams) {
       const zero = scale(0);
       ctx.fillStyle = item.color;
       ctx.fillRect(Math.min(zero, end), y - 11 + seriesIndex * 20, Math.max(Math.abs(end - zero), 1), 15);
-      ctx.fillStyle = INK;
-      ctx.font = '12px Arial, sans-serif';
-      const labelX = amount >= 0 ? Math.min(end + 5, WIDTH - 70) : Math.max(end - 50, 230);
-      ctx.fillText(fmt(amount), labelX, y + 1 + seriesIndex * 20);
+      amountLabel(ctx, fmt(amount), y + 1 + seriesIndex * 20);
     });
   });
   return finish('extra-costs', title, canvas);
@@ -284,7 +238,7 @@ function drawAccuracy(teams) {
     { label: 'Верно', color: '#22c55e' },
     { label: 'Неверно', color: '#ef4444' },
   ], 117);
-  const scale = axis(ctx, 0, 100, top, bottom, 230, 930, '%');
+  const scale = axis(ctx, 0, 100, top, bottom, 306, 845, '%');
   teams.forEach((team, index) => {
     const metric = team.metrics?.answerAccuracy || {};
     const answered = value(metric.answered);
@@ -299,23 +253,24 @@ function drawAccuracy(teams) {
       ctx.fillRect(scale(accuracy), y - 3, scale(100) - scale(accuracy), 29);
       ctx.fillStyle = INK;
       ctx.font = 'bold 14px Arial, sans-serif';
-      ctx.fillText(`${correct}/${answered} · ${fmt(accuracy)}%`, 940, y + 17);
+      amountLabel(ctx, `${correct}/${answered} · ${fmt(accuracy)}%`, y + 17);
     } else {
       ctx.fillStyle = '#cbd5e1';
       ctx.fillRect(scale(0), y - 3, scale(100) - scale(0), 29);
       ctx.fillStyle = MUTED;
       ctx.font = '14px Arial, sans-serif';
-      ctx.fillText('нет ответов', 940, y + 17);
+      amountLabel(ctx, 'нет ответов', y + 17);
     }
   });
   return finish('answer-accuracy', title, canvas);
 }
 
 export async function renderDashboardCharts(report) {
-  const teams = report?.teams || [];
+  const teams = sortedTeams(report?.teams || []);
   if (!teams.length) return [];
-  return Promise.all([
-    drawRating(teams), drawBudget(teams), drawSpending(teams),
-    drawExtraCosts(teams), drawAccuracy(teams),
-  ]);
+  const charts = [];
+  for (const draw of [drawRating, drawBudget, drawSpending, drawExtraCosts, drawAccuracy]) {
+    charts.push(await draw(teams));
+  }
+  return charts;
 }

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { MOBILIZATION_WORKS, normalizeResearchConfig, isResearchDoneForYear, getResearchSelectionDraft, hasResearchPurchasesForSelection } from './researchData';
 import useGameStore from '../../store/gameStore';
-import GlobalTimer from '../GlobalTimer';
+import GlobalTimer, { WaitingTimer } from '../GlobalTimer';
 import styles from './ResearchPanel.module.css';
 import RefusalMap from './RefusalMap';
 import GeologyInfoCard from '../Results/GeologyInfoCard';
@@ -117,7 +117,6 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   const timeRemaining = globalTimer.timeRemaining;
 
   const socket = getSocket();
-  const isOnline = !!(socket?.connected && player.sessionId);
   const mapRotation = player.sessionConfig?.regionMapRotation;
   const displayCellRef = ref => getDisplayCellRef(ref, mapRotation);
 
@@ -145,7 +144,8 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   };
 
   const [showYearResultsModal, setShowYearResultsModal] = useState(false);
-  const [resultsTimeRemaining, setResultsTimeRemaining] = useState(RESULTS_DURATION);
+  const [localResultsLeft, setResultsTimeRemaining] = useState(RESULTS_DURATION);
+  const resultsTimeRemaining = player.sessionId ? timeRemaining : localResultsLeft;
   const resultsTimerRef = useRef(null);
   const resultsDeadlineRef = useRef(null);
 
@@ -237,7 +237,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   }, [showYearConfirm, purchaseModal, showYearResultsModal, inRefusal]);
 
   useEffect(() => {
-    if (!showYearResultsModal) return;
+    if (player.sessionId || !showYearResultsModal) return;
     resultsDeadlineRef.current = Date.now() + RESULTS_DURATION * 1000;
     resultsTimerRef.current = setInterval(() => {
       const remaining = Math.max(0, Math.ceil((resultsDeadlineRef.current - Date.now()) / 1000));
@@ -248,7 +248,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
       clearInterval(resultsTimerRef.current);
       resultsDeadlineRef.current = null;
     };
-  }, [showYearResultsModal]);
+  }, [showYearResultsModal, player.sessionId]);
 
   useEffect(() => {
     if (!socket) return;
@@ -294,12 +294,12 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
       setRefusalSaving(false);
       setRefusalError('');
       refusalDeadlineRef.current = deadline;
-      setRefusalLeft(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+      if (!player.sessionId) setRefusalLeft(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
       setInRefusal(true);
       setShowRefusalIntro(false);
       setShowRefusalModal(true);
       stopGlobalTimer();
-      if (player.sessionId && globalTimer.pendingRefusal) return;
+      if (player.sessionId) return;
       refusalIntervalRef.current = setInterval(() => {
         const remaining = Math.max(0, Math.ceil((refusalDeadlineRef.current - Date.now()) / 1000));
         setRefusalLeft(remaining);
@@ -318,13 +318,13 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
       return;
     }
     setRefusalSaving(true);
-    socket.timeout(5000).emit('cell:refusal_begin', {}, (error, response) => {
+    socket.timeout(5000).emit('cell:refusal_begin', { year: globalYear }, (error, response) => {
+      if (useGameStore.getState().globalTimer.currentYear !== globalYear) return;
       if (error || !response?.ok) {
         setRefusalSaving(false);
-        setRefusalError('Не удалось запустить отказ от участков. Повторите попытку.');
+        setRefusalError('Выбор участков сейчас недоступен. Проверьте, не стоит ли игра на паузе.');
         return;
       }
-      const deadline = Date.now() + Math.max(0, response.deadlineAtMs - response.serverNowMs);
       if (response.decision) {
         setRefusalSaving(false);
         setShowRefusalIntro(false);
@@ -337,7 +337,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
         }
         return;
       }
-      activate(deadline);
+      activate(null);
     });
   }, [stopGlobalTimer, player.sessionId, globalTimer.pendingRefusal, globalYear, socket]);
 
@@ -367,15 +367,37 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
 
   // Открываем модалку отказа, если пришли с экрана ResultsPanel
   useEffect(() => {
-    if (!triggerRefusal) return;
+    if (!triggerRefusal || (player.sessionId && !globalTimer.pendingRefusal)) return;
     setTriggerRefusal(false);
+    setPurchaseModal(null);
+    setShowPipelineModal(false);
+    setWaiting(false);
+    setShowYearConfirm(false);
+    setShowYearResultsModal(false);
     openRefusalIntro();
-  }, [triggerRefusal, setTriggerRefusal, openRefusalIntro]);
+  }, [triggerRefusal, setTriggerRefusal, openRefusalIntro, player.sessionId, globalTimer.pendingRefusal]);
 
   const prevYearRef = useRef(globalYear);
   useEffect(() => {
     if (prevYearRef.current === globalYear) return;
     const prevYear = prevYearRef.current;
+    if (player.sessionId) {
+      setPurchaseModal(null);
+      setInRefusal(false);
+      setShowRefusalModal(false);
+      setShowRefusalIntro(false);
+      setShowCompanyExchangeModal(false);
+      setShowPostRefusalModal(false);
+      setShowYearResultsModal(false);
+      setShowYearConfirm(false);
+      setPostRefusalGeologyRef(null);
+      setShowPipelineModal(false);
+      setWaiting(false);
+      setRefusalSaving(false);
+      setExchangeSaving(false);
+      exchangeSubmittingRef.current = false;
+      setRefusalRefs([]);
+    }
     prevYearRef.current = globalYear;
 
     // После перехода с года отказа — переходим на карту региона с плашкой
@@ -409,7 +431,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   const handleYearEnd = useCallback(() => {
     if (globalYear >= 10) { setTimeout(() => setShowFinalModal(true), 200); return; }
     if (REFUSAL_YEARS.includes(globalYear)) { openRefusalIntro(); return; }
-    setTimeout(() => setShowYearResultsModal(true), 200);
+    setShowYearResultsModal(true);
   }, [globalYear, openRefusalIntro]);
 
   useEffect(() => {
@@ -420,7 +442,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
   const doFinishYear = () => {
     stopGlobalTimer();
     setShowYearConfirm(false);
-    if (REFUSAL_YEARS.includes(globalYear)) { openRefusalIntro(); }
+    if (!player.sessionId && REFUSAL_YEARS.includes(globalYear)) { openRefusalIntro(); }
     else setShowYearResultsModal(true);
   };
 
@@ -447,13 +469,15 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
     }
     setShowPipelineModal(false);
 
-    if (globalYear >= 10) { setShowFinalModal(true); return; }
+    if (!player.sessionId && globalYear >= 10) { setShowFinalModal(true); return; }
 
-    if (isOnline) {
+    if (player.sessionId) {
       setWaiting(true);
       setReadyCount(0);
       setResultsYearEnd({ step: 'waiting', readyCount: 0, totalCount: 0, readyTeamIds: [], teams: [] });
       socket.timeout(10000).emit('year:ready', { year: globalYear }, (error, res) => {
+        const timer = useGameStore.getState().globalTimer;
+        if (timer.currentYear !== globalYear || timer.pendingRefusal !== globalTimer.pendingRefusal) return;
         if (error || !res?.ok) {
           setWaiting(false);
           setResultsYearEnd({ step: null });
@@ -472,11 +496,10 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
       applyYearTransitionForAllLUs(globalYear);
       advanceToNextYear();
     }
-  }, [globalYear, isOnline, socket, showPipelineModal, player.sessionId, setResultsYearEnd]);
+  }, [globalYear, globalTimer.pendingRefusal, socket, showPipelineModal, player.sessionId, setResultsYearEnd]);
 
   useEffect(() => {
-    if (!showYearResultsModal || resultsTimeRemaining > 0) return;
-    if (player.sessionId && connectionStatus !== 'connected') return;
+    if (player.sessionId || !showYearResultsModal || resultsTimeRemaining > 0) return;
     confirmNextYear();
   }, [resultsTimeRemaining, showYearResultsModal, connectionStatus]);
 
@@ -526,6 +549,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
     const ownedBefore = Object.keys(useGameStore.getState().gridCells.owned);
 
     const finish = (released, remaining) => {
+      if (player.sessionId && useGameStore.getState().globalTimer.currentYear !== globalYear) return;
       refusalFinishedRef.current = true;
       const removed = remaining
         ? ownedBefore.filter(ref => !remaining.includes(ref))
@@ -554,8 +578,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
         return;
       }
       socket.timeout(5000).emit(
-        automatic ? 'cell:refusal_auto' : 'cell:refusal_release',
-        automatic ? {} : { cellRefs: refsToRemove },
+        'cell:refusal_release', { cellRefs: refsToRemove, year: globalYear },
         (error, response) => {
           if (error || !response?.ok) {
             socket.timeout(5000).emit('cell:refusal_status', {}, (statusError, status) => {
@@ -589,7 +612,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
 
   useEffect(() => {
     if (!inRefusal || !showRefusalModal || displayedRefusalLeft > 0
-        || (player.sessionId && globalTimer.pendingRefusal)) return;
+        || player.sessionId) return;
     const attempt = () => handleRefusalAccept([], true);
     attempt();
     const retry = setInterval(attempt, 2000);
@@ -673,7 +696,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
       setShowCompanyExchangeModal(false);
       goToNextYear();
       if (useGameStore.getState().game.currentYear === 3) {
-        setTimeout(() => setShowYearResultsModal(true), 200);
+        setShowYearResultsModal(true);
       }
     };
 
@@ -730,7 +753,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
       setExchangeError('');
       goToNextYear();
       if (useGameStore.getState().game.currentYear === 3) {
-        setTimeout(() => setShowYearResultsModal(true), 200);
+        setShowYearResultsModal(true);
       }
     };
     if (!player.sessionId) { finish(); return; }
@@ -1001,7 +1024,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
       purchasePendingRef.current = false;
       setPurchasePending(false);
       if (error || !response?.ok) {
-        const staleState = ['RESEARCH_COLUMN_ALREADY_SELECTED', 'RESEARCH_ALREADY_FINISHED', 'RESEARCH_ALREADY_SUCCESSFUL', 'RESEARCH_PHASE_MISMATCH']
+        const staleState = ['NOT_OWNED', 'SINGLE_PLOT_REQUIRED', 'RESEARCH_COLUMN_ALREADY_SELECTED', 'RESEARCH_ALREADY_FINISHED', 'RESEARCH_ALREADY_SUCCESSFUL', 'RESEARCH_PHASE_MISMATCH']
           .includes(response?.error);
         if (staleState) socket.emit('request_full_state');
         setPurchaseError(error ? 'Не удалось подтвердить покупку. Повторите попытку.'
@@ -1794,7 +1817,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
               <h3 style={{ textAlign: 'center', color: '#1565c0', marginBottom: 12 }}>Итоги {globalYear} года</h3>
               <div style={{ textAlign: 'center', padding: '10px 16px', background: timerColors.bg, borderRadius: 8, border: `2px solid ${timerColors.border}`, marginBottom: 16 }}>
                 <div style={{ fontSize: '1.8rem', fontWeight: 800, color: timerColors.text, fontVariantNumeric: 'tabular-nums', letterSpacing: '0.05em' }}>{fmt(resultsTimeRemaining)}</div>
-                <div style={{ fontSize: '0.82rem', color: '#666', marginTop: 2 }}>{globalYear >= 10 ? 'Автопереход к завершению' : `Автопереход на год ${globalYear + 1}`}</div>
+                <div style={{ fontSize: '0.82rem', color: '#666', marginTop: 2 }}>{player.sessionId ? 'До окончания общего таймера' : globalYear >= 10 ? 'Автопереход к завершению' : `Автопереход на год ${globalYear + 1}`}</div>
               </div>
               <div className={styles.modalInfo}>
                 <p style={{ textAlign: 'center', marginBottom: 10, color: '#444', fontSize: '0.9rem' }}>Результаты в <strong>{globalYear} году</strong></p>
@@ -1819,7 +1842,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
               </div>
               {yearReadyError && <p role="alert" style={{ color: '#c62828', textAlign: 'center' }}>{yearReadyError}</p>}
               <div className={styles.modalActions} style={{ marginTop: 16 }}>
-                <button className={styles.purchaseModalBtn} onClick={confirmNextYear}>{globalYear >= 10 ? 'Завершить игру' : `Перейти на год ${globalYear + 1}`}</button>
+                <button className={styles.purchaseModalBtn} onClick={confirmNextYear}>{player.sessionId ? 'Готово' : globalYear >= 10 ? 'Завершить игру' : `Перейти на год ${globalYear + 1}`}</button>
               </div>
             </div>
           </div>
@@ -1830,8 +1853,8 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.82)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4000 }}>
           <div style={{ background: '#fff', borderRadius: 16, padding: '2.5rem', maxWidth: 480, width: '90%', boxShadow: '0 10px 50px rgba(0,0,0,0.4)', textAlign: 'center' }}>
             <div style={{ fontSize: '3rem', marginBottom: '1rem' }}>⏳</div>
-            <h3 style={{ color: '#2e7d32', marginBottom: '0.5rem', fontSize: '1.4rem' }}>Ожидание перехода к году {globalYear + 1}</h3>
-            <p style={{ color: '#666', marginBottom: '1.5rem' }}>Ждём пока все команды завершат год {globalYear}</p>
+            <h3 style={{ color: '#2e7d32', marginBottom: '0.5rem', fontSize: '1.4rem' }}>Готовность команд</h3>
+            <p style={{ color: '#666', marginBottom: '1.5rem' }}>Переход произойдёт по общему таймеру или по команде администратора</p>
             <div style={{ background: '#f0f0f0', borderRadius: 8, height: 12, marginBottom: '1rem', overflow: 'hidden' }}>
               <div style={{ width: `${(waitingReadyCount / Math.max(waitingTotalCount, 1)) * 100}%`, height: '100%', background: '#2fa394', borderRadius: 8, transition: 'width 0.4s ease' }} />
             </div>
@@ -1841,7 +1864,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
                 {waitingReadyTeams.map((id, i) => <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0', fontSize: '0.9rem', color: '#444' }}><span style={{ color: '#2fa394', fontWeight: 700 }}>✓</span> {id}</div>)}
               </div>
             )}
-            <p style={{ marginTop: '1rem', fontSize: '0.8rem', color: '#aaa' }}>Переход произойдёт автоматически когда все будут готовы</p>
+            <p style={{ marginTop: '1rem', fontSize: '0.8rem', color: '#aaa' }}><WaitingTimer /></p>
           </div>
         </div>
       )}
@@ -1862,6 +1885,7 @@ export default function ResearchPanel({ onComplete, onBack, onMenu }) {
                 <p>Нефтепровод уже строится. Точка сдачи нефти в него будет вблизи центральной части участков крупной компании-недропользователя. Учитывайте также информацию, полученную о нефтепроводе ранее.</p>
               )}
             </div>
+            {player.sessionId && <p><WaitingTimer /></p>}
             {refusalError && <p role="alert" style={{ color: '#c62828', textAlign: 'center' }}>{refusalError}</p>}
             <div className={styles.modalActions}>
               <button className={styles.purchaseModalBtn} onClick={() => {

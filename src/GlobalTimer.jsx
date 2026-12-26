@@ -9,6 +9,13 @@ const formatTime = (totalSeconds) => {
   return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 };
 
+export function WaitingTimer() {
+  const { timeRemaining, isPaused, currentYear, pendingRefusal } = useGameStore(s => s.globalTimer);
+  const next = currentYear === 10 ? 'До завершения игры'
+    : !pendingRefusal && [3, 5].includes(currentYear) ? 'До отказа от участков' : 'До следующего года';
+  return <strong>{isPaused ? 'Пауза' : next} · {formatTime(timeRemaining)}</strong>;
+}
+
 const GlobalTimer = ({
   label = 'Таймер',
   valueOverride,
@@ -20,6 +27,8 @@ const GlobalTimer = ({
   className,
 }) => {
   const timeRemaining = useGameStore(s => s.globalTimer.timeRemaining);
+  const paused = useGameStore(s => s.globalTimer.isPaused);
+  const refusal = useGameStore(s => s.globalTimer.pendingRefusal);
   const currentYear   = useGameStore(s => s.globalTimer.currentYear);
 
   const isFinished = (forceFinished || timeRemaining <= 0) && !valueOverride;
@@ -44,7 +53,7 @@ const GlobalTimer = ({
   }
 
   const displayValue    = valueOverride ?? formatTime(Math.max(0, timeRemaining));
-  const displaySubtitle = subtitleOverride ?? `Год ${currentYear}`;
+  const displaySubtitle = paused ? 'Пауза' : subtitleOverride ?? (refusal ? 'Отказ от участков' : `Год ${currentYear}`);
 
   return (
     <div className={timerCls()}>

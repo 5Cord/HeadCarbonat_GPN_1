@@ -2,13 +2,15 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { generateEventLine, CARD_TYPES, RISK_CARDS, OPPORTUNITY_QUESTIONS, RANDOM_CARDS, loadEventPool } from './Eventsdata.js';
 import useGameStore from '../../store/gameStore';
-import GlobalTimer from '../GlobalTimer';
+import GlobalTimer, { WaitingTimer } from '../GlobalTimer';
 import styles from './EventsZone.module.css';
 import BudgetBar from '../Budgetbar.jsx';
 import { getSocket } from '../apiHelpers';
 import EventsZoneTour from './Eventszonetour';
 import { getDisplayCellRef } from '../RegionMap/regionMapRotation';
 
+// Вернуть анимации зоны событий можно одним переключателем.
+const EVENT_ANIMATIONS_ENABLED = false;
 
 // Ищем по id в пуле: card.data.image из localStorage может устареть.
 const _poolByType = {
@@ -39,7 +41,7 @@ const RANDOM_BACK_IMG = new URL('../assets/cards/card_back/random.jpg', import.m
 const CardImage = ({ src, alt = '123', className = '' }) => {
   const [failed, setFailed] = useState(false);
   if (!src || failed) return null;
-  return <img src={src} alt={alt} className={`${styles.cardImage} ${className}`} onError={() => setFailed(true)} />;
+  return <img src={src} alt={alt} decoding="async" className={`${styles.cardImage} ${className}`} onError={() => setFailed(true)} />;
 };
 
 const fmtEffect = (effect) => {
@@ -239,6 +241,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
   const [answerPending, setAnswerPending] = useState(false);
   const [answerError, setAnswerError] = useState('');
   const [answerFeedback, setAnswerFeedback] = useState(null);
+  const [settledCardKey, setSettledCardKey] = useState(null);
   const answerRequestRef = useRef(false);
 
   useEffect(() => {
@@ -574,6 +577,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
     const rev = events.revealedCards[luId] || {};
     if (readCardState(rev, cardIndex)?.revealed) return;
     if ((events.skippedLines[luId] || []).length > 0) return;
+    setSettledCardKey(null);
     setSelectedCard({ lineIndex, cardIndex, card, cardKey, luId });
     setSelectedAnswers([]);
     setAnswerError('');
@@ -998,7 +1002,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
   const incompleteCount = playableLines.filter((_, i) => !isLineComplete(i) && !isLineSkipped(i)).length;
 
   return (
-    <div className={styles.eventsZone}>
+    <div className={styles.eventsZone} data-motion={EVENT_ANIMATIONS_ENABLED ? 'on' : 'off'}>
       <GlobalTimer />
 
       <div className={styles.researchMapControls}>
@@ -1134,7 +1138,15 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
       {selectedCard && (
         <div className={styles.cardModalOverlay}>
           <div className={`${styles.cardRevealStage} ${selectedCard.card.type === CARD_TYPES.RANDOM ? styles.cardRevealStageRandom : ''}`}>
-            <div className={styles.cardRevealTurn} key={`${selectedCard.luId}-${selectedCard.cardIndex}`}>
+            <div
+              className={`${styles.cardRevealTurn} ${!EVENT_ANIMATIONS_ENABLED || settledCardKey === `${selectedCard.luId}-${selectedCard.cardIndex}` ? styles.cardRevealTurnSettled : ''}`}
+              key={`${selectedCard.luId}-${selectedCard.cardIndex}`}
+              onAnimationEnd={event => {
+                if (event.target === event.currentTarget) {
+                  setSettledCardKey(`${selectedCard.luId}-${selectedCard.cardIndex}`);
+                }
+              }}
+            >
               <div className={styles.cardRevealBack} aria-hidden="true">
                 <img
                   src={selectedCard.card.type === CARD_TYPES.RANDOM ? RANDOM_BACK_IMG : POSSIBILITY_BACK_IMG}
@@ -1172,7 +1184,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
                         >
                           {optionImages?.[i]
                             ? <>
-                                <img src={optionImages[i]} alt={opt} className={styles.optionImage} />
+                                <img src={optionImages[i]} alt={opt} decoding="async" className={styles.optionImage} />
                                 <span className={styles.optionImageLabel}>{opt}</span>
                               </>
                             : opt}
@@ -1235,7 +1247,7 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
           <div className={styles.answerAnnouncement} role="status" aria-live="polite">
             {answerFeedback.correct ? `Верно! +${answerFeedback.points} очков` : 'Неверно'}
           </div>
-          {answerFeedback.correct && (
+          {EVENT_ANIMATIONS_ENABLED && answerFeedback.correct && (
             <div
               key={`${answerFeedback.luId}-${answerFeedback.cardIndex}`}
               className={styles.answerFireworks}
@@ -1288,16 +1300,16 @@ const EventsZone = ({ onComplete, onBack, onMenu }) => {
           <div style={{ background: '#fff', borderRadius: 16, padding: '2.5rem', maxWidth: 480, width: '90%', boxShadow: '0 10px 50px rgba(0,0,0,0.4)', textAlign: 'center' }}>
             <div style={{ fontSize: '3rem', marginBottom: '1rem' }}>⏳</div>
             <h3 style={{ color: '#2e7d32', marginBottom: '0.5rem', fontSize: '1.4rem' }}>
-              {isLastYear ? 'Ожидание завершения игры' : `Ожидание перехода к году ${globalYear + 1}`}
+              {isLastYear ? 'Ожидание завершения игры' : 'Готовность команд'}
             </h3>
-            <p style={{ color: '#666', marginBottom: '1.5rem' }}>Ждём пока все команды завершат год {globalYear}</p>
+            <p style={{ color: '#666', marginBottom: '1.5rem' }}>Переход произойдёт по общему таймеру или по команде администратора</p>
             <div style={{ background: '#f0f0f0', borderRadius: 8, height: 12, marginBottom: '1rem', overflow: 'hidden' }}>
               <div style={{ width: `${(readyCount / Math.max(totalCount, 1)) * 100}%`, height: '100%', background: '#2fa394', borderRadius: 8, transition: 'width 0.4s ease' }} />
             </div>
             <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#333' }}>
               {readyCount} / {totalCount} команд готовы
             </div>
-            <p style={{ marginTop: '1rem', fontSize: '0.8rem', color: '#aaa' }}>Переход произойдёт автоматически когда все будут готовы</p>
+            <p style={{ marginTop: '1rem', fontSize: '0.8rem', color: '#aaa' }}><WaitingTimer /></p>
           </div>
         </div>
       )}

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import './ResultsPanel.css';
 import useGameStore from '../../store/gameStore';
-import GlobalTimer from '../GlobalTimer';
+import GlobalTimer, { WaitingTimer } from '../GlobalTimer';
 import { FIELD_WORK_BLOCKS, LEGACY_5GS_BLOCK } from '../FieldWork/Fieldworkdata';
 import BudgetBar from '../Budgetbar.jsx';
 import { getSocket } from '../apiHelpers';
@@ -192,10 +192,10 @@ const WaitingModal = ({ year, readyCount, totalCount, isLastYear, teams, readyTe
     }}>
       <div style={{ fontSize: '3rem', marginBottom: '1rem' }}>⏳</div>
       <h3 style={{ color: '#2e7d32', marginBottom: '0.5rem', fontSize: '1.4rem' }}>
-        {isLastYear ? 'Ожидание завершения игры' : `Ожидание перехода к году ${year + 1}`}
+        {isLastYear ? 'Ожидание завершения игры' : 'Готовность команд'}
       </h3>
       <p style={{ color: '#666', marginBottom: '1.5rem' }}>
-        Ждём пока все команды завершат год {year}
+        Переход произойдёт по общему таймеру или по команде администратора
       </p>
 
       <YearSummary rows={summary} />
@@ -227,7 +227,7 @@ const WaitingModal = ({ year, readyCount, totalCount, isLastYear, teams, readyTe
       )}
 
       <p style={{ marginTop: '1rem', fontSize: '0.8rem', color: '#aaa' }}>
-        Переход произойдёт автоматически когда все будут готовы
+        <WaitingTimer />
       </p>
     </div>
   </div>
@@ -362,7 +362,7 @@ const ResultsPanel = ({ onComplete, onBack, onMenu }) => {
   };
 
   useEffect(() => {
-    if (timeRemaining > 0 || showConfirm || showPipelineModal || waiting) return;
+    if (player.sessionId || timeRemaining > 0 || showConfirm || showPipelineModal || waiting) return;
     const frame = window.requestAnimationFrame(() => {
       handleFinishYear();
     });
@@ -380,7 +380,7 @@ const ResultsPanel = ({ onComplete, onBack, onMenu }) => {
     setShowPipelineModal(false);
 
     const refusalKeepCount = globalYear === 3 ? 2 : globalYear === 5 ? 1 : null;
-    if (refusalKeepCount !== null && ownedLUs.length > refusalKeepCount) {
+    if (!player.sessionId && refusalKeepCount !== null && ownedLUs.length > refusalKeepCount) {
       setNavigateToRefusal(true);
       return;
     }

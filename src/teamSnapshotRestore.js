@@ -29,6 +29,8 @@ export const restoreSavedTeamState = (state, saved, currentYear) => {
     game: {
       ...state.game,
       ...saved.game,
+      currentYear: currentYear ?? state.game.currentYear,
+      status: state.game.status,
       currentScreen: sameEventYear ? saved.game?.currentScreen ?? state.game.currentScreen : null,
       currentLUProgress: sameEventYear ? saved.game?.currentLUProgress || state.game.currentLUProgress : {},
     },

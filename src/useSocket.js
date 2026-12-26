@@ -119,69 +119,37 @@ export default function useSocket() {
       flushChanges();
     };
 
+    // Состояние этапа меняет только сервер. Локальные часы нужны для отрисовки.
+    const receiveTimer = data => {
+      if (!data || data.sessionId !== sessionId) return;
+      syncTimerClock(data);
+      useGameStore.setState(st => ({
+        globalTimer: { ...st.globalTimer, ...data },
+        game: { ...st.game, currentYear: data.currentYear,
+          status: data.gameOver ? 'FINISHED' : data.isRunning ? 'IN_PROGRESS' : st.game.status },
+      }));
+    };
     const activeSocket = connectSocket(token, sessionId, {
-
-      // ── Таймер ── ГЛАВНЫЙ источник времени в онлайне ──────────────────────
-      onTimerTick: (data) => {
-        syncTimerClock(data);
-        useGameStore.setState(st => ({
-          globalTimer: {
-            ...st.globalTimer,
-            currentYear:     data.currentYear,
-            phase:           data.phase,
-            timeRemaining:   data.timeRemaining,
-            isRunning:       data.isRunning,
-            isPaused:        data.isPaused,
-            pendingRefusal:  data.pendingRefusal  ?? false,
-            refusalTimeLeft: data.refusalTimeLeft ?? 0,
-          },
-          game: { ...st.game, currentYear: data.currentYear },
-        }));
-      },
-
-      onTimerExpired: ({ year, phase }) => {
-        console.log(`⏰ [FRONT] timer:expired year=${year} phase=${phase}`);
-        // RESEARCH — ResearchPanel шлёт year:ready сам через свой модал
-        // RESULTS   — бэк сам двигает год через _autoAdvancePhase
-        // REGION_MAP — отдельная логика, не трогаем
-        const EMIT_YEAR_READY_PHASES = [];
-        if (EMIT_YEAR_READY_PHASES.includes(phase)) {
-          console.log(`⏰ [FRONT] emitting year:ready for phase=${phase}`);
-          const socket = getSocket();
-          if (socket?.connected) {
-            socket.emit('year:ready', { year });
-          }
-        } else {
-          console.log(`⏰ [FRONT] NOT emitting year:ready for phase=${phase} (waiting for backend)`);
-        }
-      },
-
-      onTimerState: (data) => {
-        syncTimerClock(data);
-        console.log(`🕐 [FRONT] timer:state year=${data.currentYear} phase=${data.phase} t=${data.timeRemaining}`);
-        useGameStore.setState(st => ({
-          globalTimer: {
-            ...st.globalTimer,
-            currentYear:     data.currentYear     ?? st.globalTimer.currentYear,
-            phase:           data.phase           ?? st.globalTimer.phase,
-            timeRemaining:   data.timeRemaining   ?? st.globalTimer.timeRemaining,
-            isRunning:       data.isRunning       ?? st.globalTimer.isRunning,
-            isPaused:        data.isPaused        ?? st.globalTimer.isPaused,
-            pendingRefusal:  data.pendingRefusal  ?? st.globalTimer.pendingRefusal,
-            refusalTimeLeft: data.refusalTimeLeft ?? st.globalTimer.refusalTimeLeft,
-          },
-          game: { ...st.game, currentYear: data.currentYear ?? st.game.currentYear },
-        }));
+      onTimerTick: receiveTimer,
+      onTimerState: receiveTimer,
+      onRefusalStarted: ({ year }) => {
+        const state = useGameStore.getState();
+        if (state.globalTimer.currentYear !== year || !state.globalTimer.pendingRefusal) return;
+        state.setResultsYearEnd({ step: null });
+        useGameStore.setState({ navigateToRefusal: true });
       },
 
       onYearAdvanced: ({ year }) => {
         console.log(`📅 [FRONT] year:advanced received year=${year}`);
         const { resetEventCardsForNewYear, applyYearTransitionForAllLUs } = useGameStore.getState();
+        useGameStore.getState().setResultsYearEnd({ step: null });
         resetEventCardsForNewYear(year);
         applyYearTransitionForAllLUs(year - 1);
         // После года отказа (3→4, 5→6) идём на карту региона, иначе — на НИРы
         const fromRefusalYear = year === 4 || year === 6;
         useGameStore.setState({
+          navigateToRefusal: false, triggerRefusal: false,
+          companyExchangeRecovery: null, postRefusalGeologyRecoveryRef: null,
           navigateToResearch: !fromRefusalYear,
           showRegionMapBanner: fromRefusalYear,
           yearEndToast: true,
@@ -219,6 +187,8 @@ export default function useSocket() {
         });
         useGameStore.setState(st => ({
           gridCells: { owned, allTeams: cells },
+          licenseUnits: st.licenseUnits.current?.cellRef && !owned[st.licenseUnits.current.cellRef]
+            ? { ...st.licenseUnits, current: Object.values(owned)[0] || null } : st.licenseUnits,
           research: applyCompanyPlotProgress(st.research, owned),
           cellScenarios: normalizeCompanyPlotScenarios(st.cellScenarios, owned),
           otherTeamsScene: _mergeSceneFromCells(cells, myId, st.otherTeamsScene),
@@ -332,7 +302,7 @@ export default function useSocket() {
             .filter(card => knownLuCardIds.includes(card.id)) } }));
       },
 
-      onFullState: ({ timer, cells, auctions, budget, researchRows, eventsRows, eventAnswerRows, fieldWorkRows, resultRows, purchaseRows, luCardIds, scenarios, refusalDecision, fifthYearRefusal, refusalWindow, savedState, snapshotRevision: serverRevision }) => {
+      onFullState: ({ timer, cells, auctions, budget, researchRows, eventsRows, eventAnswerRows, fieldWorkRows, resultRows, purchaseRows, luCardIds, scenarios, refusalDecision, fifthYearRefusal, savedState, snapshotRevision: serverRevision }) => {
         if (!activeSocket.connected || useGameStore.getState().connectionStatus === 'kicked') return;
         // A stale team snapshot must not hide newer server ownership or refusal decisions.
         if (hasSynchronized && Number(serverRevision) < snapshotRevision) savedState = null;
@@ -359,16 +329,7 @@ export default function useSocket() {
         }
         if (scenarios) useGameStore.setState({ cellScenarios: scenarios });
         useGameStore.setState(st => {
-          const newTimer = timer ? {
-            ...st.globalTimer,
-            currentYear:     timer.currentYear,
-            phase:           timer.phase,
-            timeRemaining:   timer.timeRemaining,
-            isRunning:       timer.isRunning,
-            isPaused:        timer.isPaused,
-            pendingRefusal:  timer.pendingRefusal  ?? false,
-            refusalTimeLeft: timer.refusalTimeLeft ?? 0,
-          } : st.globalTimer;
+          const newTimer = timer ? { ...st.globalTimer, ...timer } : st.globalTimer;
 
           const allTeams = cells || {};
           const myId     = st.player.teamId;
@@ -563,6 +524,7 @@ export default function useSocket() {
           return {
             globalTimer: newTimer,
             game:        { ...restoredGame, currentYear: newTimer.currentYear,
+              status: newTimer.gameOver ? 'FINISHED' : newTimer.isRunning ? 'IN_PROGRESS' : restoredGame.status,
               currentScreen: restoredGame.currentScreen ?? inferredScreen },
             gridCells:   { owned, allTeams },
             auctions:    { ...st.auctions, active: activeAuctions },
@@ -598,20 +560,23 @@ export default function useSocket() {
         }
         earlyTeamState = null;
         snapshotRevision = Math.max(snapshotRevision, Number(serverRevision) || 0);
-        if (recoveringConnection && Number(timer?.currentYear) === 3 && refusalDecision) {
+        if (recoveringConnection && timer?.pendingRefusal && Number(timer.currentYear) === 3 && refusalDecision) {
           useGameStore.setState({ companyExchangeRecovery: refusalDecision.exchange_status });
         }
         const refusalYear = Number(timer?.currentYear);
         const keepCount = refusalYear === 3 ? 2 : refusalYear === 5 ? 1 : null;
         const ownedCount = Object.keys(useGameStore.getState().gridCells.owned || {}).length;
-        if (recoveringConnection && refusalYear === 5 && fifthYearRefusal && ownedCount <= 1) {
+        if (recoveringConnection && timer?.pendingRefusal && refusalYear === 5 && fifthYearRefusal && ownedCount <= 1) {
           useGameStore.setState({ postRefusalGeologyRecoveryRef:
             Object.keys(useGameStore.getState().gridCells.owned || {})[0] || '' });
         }
-        if (recoveringConnection && keepCount !== null && ownedCount > keepCount
-            && (refusalWindow || timer?.pendingRefusal
-              || (timer?.phase === 'RESULTS' && timer?.timeRemaining <= 0))) {
+        if (timer?.pendingRefusal && keepCount !== null && recoveringConnection
+            && !(refusalYear === 3 ? refusalDecision : fifthYearRefusal)) {
+          useGameStore.getState().setResultsYearEnd({ step: null });
           useGameStore.setState({ navigateToRefusal: true });
+        } else if (timer && !timer.pendingRefusal) {
+          useGameStore.setState({ navigateToRefusal: false, triggerRefusal: false,
+            companyExchangeRecovery: null, postRefusalGeologyRecoveryRef: null });
         }
         snapshotReady = true;
         hasSynchronized = true;
@@ -734,6 +699,10 @@ export default function useSocket() {
         console.log('🔴 WS disconnected');
       },
       onError: (err) => {
+        if (err.message === 'SESSION_UNAVAILABLE') {
+          setTimeout(() => { if (!disposed && !activeSocket.connected) activeSocket.connect(); }, 2000);
+          return;
+        }
         if (err.message === 'TEAM_REMOVED' || err.message === 'INVALID_TOKEN' || err.message === 'SESSION_MISMATCH') {
           clearConnectionTimers();
           clearTimerClock();
